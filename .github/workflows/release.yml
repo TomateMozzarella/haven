@@ -100,10 +100,13 @@ jobs:
           notes = m.group(1).strip() if m else f"Release v{tag}"
           with open("release_notes.md", "w", encoding="utf-8") as f:
               f.write(notes + "\n\n---\nFull history: [CHANGELOG.md](https://github.com/TomateMozzarella/haven/blob/main/CHANGELOG.md)\n")
-      - name: Generate SHA256SUMS.txt
+      - name: Flatten Artifacts & Generate SHA256SUMS.txt
         run: |
-          cd artifacts
+          mkdir -p dist
+          find artifacts -type f \( -name "*.exe" -o -name "*.zip" -o -name "*.tar.gz" \) -exec cp {} dist/ \;
+          cd dist
           sha256sum *.exe *.zip *.tar.gz > SHA256SUMS.txt
+          ls -lh
           cat SHA256SUMS.txt
       - name: Create GitHub Release with Changelog
         uses: softprops/action-gh-release@v2
@@ -111,7 +114,7 @@ jobs:
           body_path: release_notes.md
           generate_release_notes: false
           files: |
-            artifacts/*.exe
-            artifacts/*.zip
-            artifacts/*.tar.gz
-            artifacts/SHA256SUMS.txt
+            dist/*.exe
+            dist/*.zip
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
