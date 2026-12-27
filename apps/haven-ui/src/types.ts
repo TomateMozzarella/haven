@@ -1,0 +1,213 @@
+export type CipherSuite = "aes256_gcm" | "x_cha_cha20_poly1305";
+export type RunStatus = "running" | "paused" | "success" | "warning" | "failed" | "cancelled";
+export type ConflictStrategy = "overwrite" | "skip" | "rename";
+
+export type StorageTarget =
+  | {
+      kind: "local";
+      path: string;
+      usb_volume_label?: string | null;
+      trigger_on_connect: boolean;
+    }
+  | {
+      kind: "smb";
+      share_path: string;
+      username?: string | null;
+      password?: string | null;
+      domain?: string | null;
+    }
+  | {
+      kind: "sftp";
+      host: string;
+      port: number;
+      username: string;
+      password?: string | null;
+      private_key_path?: string | null;
+      remote_path: string;
+    }
+  | {
+      kind: "s3";
+      endpoint: string;
+      region: string;
+      bucket: string;
+      prefix: string;
+      access_key_id: string;
+      secret_access_key: string;
+      force_path_style: boolean;
+    };
+
+export type Schedule =
+  | { mode: "manual" }
+  | { mode: "interval"; every_minutes: number }
+  | { mode: "daily"; hour: number; minute: number }
+  | { mode: "weekly"; days: number[]; hour: number; minute: number }
+  | { mode: "cron"; expression: string };
+
+export interface RetentionPolicy {
+  keep_last: number;
+  keep_daily: number;
+  keep_weekly: number;
+  keep_monthly: number;
+  keep_yearly: number;
+}
+
+export interface PerformanceConfig {
+  max_bandwidth_kib_s: number;
+  max_threads: number;
+  compression_level: number;
+  adaptive_compression: boolean;
+  pause_on_battery: boolean;
+  low_io_priority: boolean;
+  use_vss: boolean;
+}
+
+export interface HookConfig {
+  pre_backup_cmd?: string | null;
+  post_backup_cmd?: string | null;
+  abort_on_pre_failure: boolean;
+}
+
+export interface BackupJob {
+  id: string;
+  name: string;
+  enabled: boolean;
+  sources: string[];
+  target: StorageTarget;
+  encryption_enabled: boolean;
+  cipher: CipherSuite;
+  passphrase?: string | null;
+  schedule: Schedule;
+  catch_up_missed: boolean;
+  retention: RetentionPolicy;
+  include_patterns: string[];
+  exclude_patterns: string[];
+  filter_presets: string[];
+  performance: PerformanceConfig;
+  hooks: HookConfig;
+  created_at: string;
+  updated_at: string;
+  last_run_at?: string | null;
+  last_status?: RunStatus | null;
+}
+
+export interface FileEntry {
+  path: string;
+  is_dir: boolean;
+  size: number;
+  modified_unix: number;
+  permissions: number;
+  chunks: string[];
+  file_hash?: string | null;
+}
+
+export interface SnapshotSummary {
+  id: string;
+  job_id: string;
+  job_name: string;
+  hostname: string;
+  created_at: string;
+  total_files: number;
+  total_bytes: number;
+  stored_bytes: number;
+  new_chunks: number;
+  reused_chunks: number;
+  encrypted: boolean;
+}
+
+export interface Snapshot extends SnapshotSummary {
+  cipher: CipherSuite;
+  files: FileEntry[];
+}
+
+export interface RunRecord {
+  id: string;
+  job_id: string;
+  job_name: string;
+  action: string;
+  status: RunStatus;
+  started_at: string;
+  finished_at?: string | null;
+  duration_ms: number;
+  files_processed: number;
+  bytes_original: number;
+  bytes_stored: number;
+  throughput_bps: number;
+  snapshot_id?: string | null;
+  message?: string | null;
+}
+
+export interface BackupProgress {
+  job_id: string;
+  run_id: string;
+  phase: string;
+  current_file: string;
+  files_done: number;
+  files_total: number;
+  bytes_done: number;
+  bytes_total: number;
+  bytes_stored: number;
+  speed_bps: number;
+  eta_seconds?: number | null;
+  percent: number;
+  paused: boolean;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  published_at?: string | null;
+  download_url?: string | null;
+  sha256?: string | null;
+}
+
+export interface DaemonStatusInfo {
+  version: string;
+  platform: string;
+  uptime_seconds: number;
+  memory_bytes: number;
+  active_jobs: string[];
+  paused_jobs: string[];
+  autostart_daemon: boolean;
+  update_info?: UpdateInfo | null;
+}
+
+export interface DashboardStats {
+  total_jobs: number;
+  active_jobs: number;
+  total_snapshots: number;
+  total_original_bytes: number;
+  total_stored_bytes: number;
+  dedup_savings_bytes: number;
+  dedup_savings_percent: number;
+  success_rate_percent: number;
+  total_runs: number;
+  failed_runs: number;
+  avg_throughput_bps: number;
+  recent_runs: RunRecord[];
+  storage_by_job: Record<string, [number, number]>;
+}
+
+export interface LogEntry {
+  id: number;
+  timestamp: string;
+  level: string;
+  job_id?: string | null;
+  message: string;
+}
+
+export interface AppSettings {
+  autostart_daemon: boolean;
+  autostart_tray: boolean;
+  theme: "dark" | "light";
+  language: string;
+  reduced_motion: boolean;
+  check_updates_automatically: boolean;
+  notify_on_success: boolean;
+  notify_on_failure: boolean;
+  notify_on_update: boolean;
+  default_bandwidth_limit_kib_s: number;
+  log_retention_days: number;
+}

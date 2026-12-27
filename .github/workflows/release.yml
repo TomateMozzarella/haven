@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows 11 Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build Rust daemon, tray, and CLI
+        run: cargo build --release --workspace
+      - name: Build Haven UI (Tauri v2)
+        working-directory: apps/haven-ui
+        run: |
+          npm ci
+          npm run build
+          cargo build --release --manifest-path src-tauri/Cargo.toml
+      - name: Build Branded Inno Setup Installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          iscc "/DMyAppVersion=$version" installer\windows\haven.iss
+      - name: Upload Windows Installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: haven-windows-installer
+          path: installer/windows/Output/*.exe
+
+  build-linux:
+    name: Build Linux Binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Build Rust workspace
+        run: cargo build --release --workspace
+      - name: Package Linux tarball
+        run: |
+          mkdir -p dist-linux
+          cp target/release/havend target/release/haven-tray target/release/haven dist-linux/
+          cp installer/linux/havend.service installer/linux/haven.desktop dist-linux/
+          tar -czf haven-${{ github.ref_name }}-linux-x86_64.tar.gz -C dist-linux .
+      - name: Upload Linux Tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: haven-linux
+          path: haven-*-linux-x86_64.tar.gz
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/*.exe
+            artifacts/*.tar.gz

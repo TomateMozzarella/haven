@@ -1,0 +1,446 @@
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::crypto::{decrypt_with_passphrase, encrypt_with_passphrase};
+use crate::error::{HavenError, Result};
+use crate::model::{
+    AppSettings, BackupJob, DashboardStats, LogEntry, RunRecord, RunStatus, SettingsExportBundle,
+    Snapshot, SnapshotSummary,
+};
+
+/// Thread-safe SQLite store for jobs, run history, snapshot cache, logs, and settings.
+pub struct HavenDb {
+    conn: Mutex<Connection>,
+    path: PathBuf,
+}
+
+impl HavenDb {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS runs (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                job_name TEXT NOT NULL,
+                action TEXT NOT NULL,
+                status TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                duration_ms INTEGER NOT NULL,
+                files_processed INTEGER NOT NULL,
+                bytes_original INTEGER NOT NULL,
+                bytes_stored INTEGER NOT NULL,
+                throughput_bps INTEGER NOT NULL,
+                snapshot_id TEXT,
+                message TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS snapshots (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                total_files INTEGER NOT NULL,
+                total_bytes INTEGER NOT NULL,
+                stored_bytes INTEGER NOT NULL,
+                summary_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                level TEXT NOT NULL,
+                job_id TEXT,
+                message TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS kv_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            ",
+        )?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            path,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn upsert_job(&self, job: &BackupJob) -> Result<()> {
+        let json = serde_json::to_string(job)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, json, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
+            params![job.id, json, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_jobs(&self) -> Result<Vec<BackupJob>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT json FROM jobs ORDER BY updated_at DESC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            let json = row?;
+            if let Ok(job) = serde_json::from_str::<BackupJob>(&json) {
+                jobs.push(job);
+            }
+        }
+        Ok(jobs)
+    }
+
+    pub fn get_job(&self, id: &str) -> Result<BackupJob> {
+        let conn = self.conn.lock().unwrap();
+        let json: String = conn
+            .query_row("SELECT json FROM jobs WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .map_err(|_| HavenError::JobNotFound(id.to_string()))?;
+        Ok(serde_json::from_str(&json)?)
+    }
+
+    pub fn delete_job(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM jobs WHERE id = ?1", params![id])?;
+        conn.execute("DELETE FROM snapshots WHERE job_id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn record_run(&self, run: &RunRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let status = serde_json::to_string(&run.status)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO runs
+             (id, job_id, job_name, action, status, started_at, finished_at, duration_ms,
+              files_processed, bytes_original, bytes_stored, throughput_bps, snapshot_id, message)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![
+                run.id,
+                run.job_id,
+                run.job_name,
+                run.action,
+                status,
+                run.started_at.to_rfc3339(),
+                run.finished_at.map(|t| t.to_rfc3339()),
+                run.duration_ms as i64,
+                run.files_processed as i64,
+                run.bytes_original as i64,
+                run.bytes_stored as i64,
+                run.throughput_bps as i64,
+                run.snapshot_id,
+                run.message,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_runs(&self, limit: usize) -> Result<Vec<RunRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, job_id, job_name, action, status, started_at, finished_at, duration_ms,
+                    files_processed, bytes_original, bytes_stored, throughput_bps, snapshot_id, message
+             FROM runs ORDER BY started_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            let status_s: String = r.get(4)?;
+            let started_s: String = r.get(5)?;
+            let finished_s: Option<String> = r.get(6)?;
+            Ok(RunRecord {
+                id: r.get(0)?,
+                job_id: r.get(1)?,
+                job_name: r.get(2)?,
+                action: r.get(3)?,
+                status: serde_json::from_str(&status_s).unwrap_or(RunStatus::Failed),
+                started_at: DateTime::parse_from_rfc3339(&started_s)
+                    .map(|d| d.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now()),
+                finished_at: finished_s.and_then(|s| {
+                    DateTime::parse_from_rfc3339(&s)
+                        .ok()
+                        .map(|d| d.with_timezone(&Utc))
+                }),
+                duration_ms: r.get::<_, i64>(7)? as u64,
+                files_processed: r.get::<_, i64>(8)? as u64,
+                bytes_original: r.get::<_, i64>(9)? as u64,
+                bytes_stored: r.get::<_, i64>(10)? as u64,
+                throughput_bps: r.get::<_, i64>(11)? as u64,
+                snapshot_id: r.get(12)?,
+                message: r.get(13)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn cache_snapshot(&self, snap: &Snapshot) -> Result<()> {
+        let summary = SnapshotSummary::from(snap);
+        let json = serde_json::to_string(&summary)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO snapshots
+             (id, job_id, created_at, total_files, total_bytes, stored_bytes, summary_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                snap.id,
+                snap.job_id,
+                snap.created_at.to_rfc3339(),
+                snap.total_files as i64,
+                snap.total_bytes as i64,
+                snap.stored_bytes as i64,
+                json
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_cached_snapshot(&self, snapshot_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM snapshots WHERE id = ?1", params![snapshot_id])?;
+        Ok(())
+    }
+
+    pub fn list_cached_snapshots(&self, job_id: Option<&str>) -> Result<Vec<SnapshotSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = Vec::new();
+        if let Some(jid) = job_id {
+            let mut stmt = conn.prepare(
+                "SELECT summary_json FROM snapshots WHERE job_id = ?1 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map(params![jid], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                if let Ok(s) = serde_json::from_str::<SnapshotSummary>(&row?) {
+                    out.push(s);
+                }
+            }
+        } else {
+            let mut stmt =
+                conn.prepare("SELECT summary_json FROM snapshots ORDER BY created_at DESC")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                if let Ok(s) = serde_json::from_str::<SnapshotSummary>(&row?) {
+                    out.push(s);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn add_log(&self, level: &str, job_id: Option<&str>, message: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO logs (timestamp, level, job_id, message) VALUES (?1, ?2, ?3, ?4)",
+            params![Utc::now().to_rfc3339(), level, job_id, message],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_logs(&self, limit: usize, job_id: Option<&str>) -> Result<Vec<LogEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = Vec::new();
+        if let Some(jid) = job_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, timestamp, level, job_id, message FROM logs
+                 WHERE job_id = ?1 ORDER BY id DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![jid, limit as i64], map_log)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, timestamp, level, job_id, message FROM logs ORDER BY id DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit as i64], map_log)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_settings(&self) -> Result<AppSettings> {
+        let conn = self.conn.lock().unwrap();
+        let res: rusqlite::Result<String> = conn.query_row(
+            "SELECT value FROM kv_settings WHERE key = 'app_settings'",
+            [],
+            |r| r.get(0),
+        );
+        match res {
+            Ok(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
+            Err(_) => Ok(AppSettings::default()),
+        }
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
+        let json = serde_json::to_string(settings)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO kv_settings (key, value) VALUES ('app_settings', ?1)",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn compute_stats(&self) -> Result<DashboardStats> {
+        let jobs = self.list_jobs()?;
+        let snapshots = self.list_cached_snapshots(None)?;
+        let runs = self.list_runs(50)?;
+
+        let mut total_original: u64 = 0;
+        let mut total_stored: u64 = 0;
+        let mut storage_by_job: HashMap<String, (u64, u64)> = HashMap::new();
+
+        for s in &snapshots {
+            total_original = total_original.saturating_add(s.total_bytes);
+            total_stored = total_stored.saturating_add(s.stored_bytes);
+            let entry = storage_by_job.entry(s.job_name.clone()).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(s.total_bytes);
+            entry.1 = entry.1.saturating_add(s.stored_bytes);
+        }
+
+        let savings = total_original.saturating_sub(total_stored);
+        let savings_pct = if total_original > 0 {
+            (savings as f64 / total_original as f64 * 100.0) as f32
+        } else {
+            0.0
+        };
+
+        let total_runs = runs.len();
+        let failed_runs = runs
+            .iter()
+            .filter(|r| r.status == RunStatus::Failed)
+            .count();
+        let ok_runs = runs
+            .iter()
+            .filter(|r| r.status == RunStatus::Success || r.status == RunStatus::Warning)
+            .count();
+        let success_rate = if total_runs > 0 {
+            (ok_runs as f32 / total_runs as f32) * 100.0
+        } else {
+            100.0
+        };
+
+        let throughput_samples: Vec<u64> = runs
+            .iter()
+            .filter(|r| r.throughput_bps > 0)
+            .map(|r| r.throughput_bps)
+            .collect();
+        let avg_throughput = if throughput_samples.is_empty() {
+            0
+        } else {
+            throughput_samples.iter().sum::<u64>() / throughput_samples.len() as u64
+        };
+
+        Ok(DashboardStats {
+            total_jobs: jobs.len(),
+            active_jobs: jobs.iter().filter(|j| j.enabled).count(),
+            total_snapshots: snapshots.len(),
+            total_original_bytes: total_original,
+            total_stored_bytes: total_stored,
+            dedup_savings_bytes: savings,
+            dedup_savings_percent: savings_pct,
+            success_rate_percent: success_rate,
+            total_runs,
+            failed_runs,
+            avg_throughput_bps: avg_throughput,
+            recent_runs: runs.into_iter().take(20).collect(),
+            storage_by_job,
+        })
+    }
+
+    /// Export settings and jobs either as readable JSON (secrets stripped) or encrypted bundle.
+    pub fn export_bundle(
+        &self,
+        include_secrets: bool,
+        passphrase: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let settings = self.get_settings()?;
+        let mut jobs = self.list_jobs()?;
+        if !include_secrets {
+            for j in &mut jobs {
+                j.passphrase = None;
+                match &mut j.target {
+                    crate::model::StorageTarget::Smb { password, .. } => *password = None,
+                    crate::model::StorageTarget::Sftp { password, .. } => *password = None,
+                    crate::model::StorageTarget::S3 {
+                        secret_access_key, ..
+                    } => *secret_access_key = String::new(),
+                    _ => {}
+                }
+            }
+        }
+        let bundle = SettingsExportBundle {
+            format_version: 1,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            exported_at: Utc::now(),
+            includes_secrets: include_secrets,
+            settings,
+            jobs,
+        };
+        let raw = serde_json::to_vec_pretty(&bundle)?;
+        if let Some(pass) = passphrase.filter(|p| !p.is_empty()) {
+            encrypt_with_passphrase(pass, &raw)
+        } else {
+            Ok(raw)
+        }
+    }
+
+    pub fn import_bundle(&self, data: &[u8], passphrase: Option<&str>) -> Result<usize> {
+        let raw = if let Some(pass) = passphrase.filter(|p| !p.is_empty()) {
+            decrypt_with_passphrase(pass, data)?
+        } else {
+            data.to_vec()
+        };
+        let bundle: SettingsExportBundle = serde_json::from_slice(&raw)?;
+        self.save_settings(&bundle.settings)?;
+        let count = bundle.jobs.len();
+        for job in &bundle.jobs {
+            self.upsert_job(job)?;
+        }
+        self.add_log(
+            "info",
+            None,
+            &format!("Imported settings and {count} backup job(s)"),
+        )?;
+        Ok(count)
+    }
+}
+
+fn map_log(r: &rusqlite::Row<'_>) -> rusqlite::Result<LogEntry> {
+    let ts: String = r.get(1)?;
+    Ok(LogEntry {
+        id: r.get(0)?,
+        timestamp: DateTime::parse_from_rfc3339(&ts)
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now()),
+        level: r.get(2)?,
+        job_id: r.get(3)?,
+        message: r.get(4)?,
+    })
+}

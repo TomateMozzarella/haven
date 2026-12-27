@@ -1,0 +1,27 @@
+# Rust / Cargo
+/target
+**/target
+Cargo.lock
+
+# Node / Frontend
+node_modules/
+apps/haven-ui/dist/
+apps/haven-ui/.vite/
+
+# Tauri / Installer build outputs
+installer/windows/Output/
+*.exe
+*.msi
+*.AppImage
+*.deb
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.log
+*.db
+*.db-shm
+*.db-wal

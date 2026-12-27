@@ -1,0 +1,16 @@
+[package]
+name = "haven-ipc"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-platform local IPC protocol (Windows Named Pipes & Linux Unix Domain Sockets) for Haven"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+interprocess.workspace = true
+haven-core.workspace = true

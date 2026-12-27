@@ -1,0 +1,14 @@
+[Unit]
+Description=Haven Resource-Friendly Encrypted Backup Daemon
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/havend
+Restart=on-failure
+RestartSec=5
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

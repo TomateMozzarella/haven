@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark light;
+  --haven-bg: #080c14;
+  --haven-surface: #0f1623;
+  --haven-surface-elevated: #151f30;
+  --haven-border: rgba(148, 163, 184, 0.14);
+  --haven-text: #f1f5f9;
+  --haven-muted: #94a3b8;
+  --haven-accent: #10b981;
+  --haven-accent-2: #14b8a6;
+  --scrollbar-thumb: rgba(148, 163, 184, 0.28);
+  --scrollbar-track: transparent;
+  accent-color: var(--haven-accent);
+}
+
+html.light {
+  color-scheme: light;
+  --haven-bg: #f8fafc;
+  --haven-surface: #ffffff;
+  --haven-surface-elevated: #f1f5f9;
+  --haven-border: rgba(15, 23, 42, 0.1);
+  --haven-text: #0f172a;
+  --haven-muted: #475569;
+  --scrollbar-thumb: rgba(15, 23, 42, 0.22);
+}
+
+body {
+  background-color: var(--haven-bg);
+  color: var(--haven-text);
+  font-family: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  margin: 0;
+  overflow-x: hidden;
+}
+
+/* Modern scrollbar styling with WebKit fallback per Modern Web Guidance */
+* {
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* Native <dialog> modal scroll containment & backdrop styling */
+dialog:modal {
+  overscroll-behavior: contain;
+  background: transparent;
+  border: none;
+  padding: 0;
+  max-width: min(92vw, 760px);
+  width: 100%;
+  margin: auto;
+  color: inherit;
+}
+
+dialog::backdrop {
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@keyframes haven-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.haven-skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(148, 163, 184, 0.08) 25%,
+    rgba(148, 163, 184, 0.18) 50%,
+    rgba(148, 163, 184, 0.08) 75%
+  );
+  background-size: 200% 100%;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: haven-shimmer 1.6s ease-in-out infinite;
+  }
+}

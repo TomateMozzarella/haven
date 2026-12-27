@@ -1,0 +1,30 @@
+[package]
+name = "haven-daemon"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Resource-friendly background backup daemon (havend) for Haven"
+
+[[bin]]
+name = "havend"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+base64.workspace = true
+reqwest.workspace = true
+semver.workspace = true
+cron.workspace = true
+sysinfo.workspace = true
+interprocess.workspace = true
+haven-core.workspace = true
+haven-ipc.workspace = true

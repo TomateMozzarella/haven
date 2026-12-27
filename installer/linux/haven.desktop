@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Haven
+Comment=Fast, reliable, resource-friendly encrypted backup
+Exec=haven-ui
+Icon=haven
+Terminal=false
+Categories=Utility;Archiving;System;
+Keywords=backup;encrypted;deduplication;rust;

@@ -1,0 +1,357 @@
+import type {
+  AppSettings,
+  BackupJob,
+  BackupProgress,
+  ConflictStrategy,
+  DaemonStatusInfo,
+  DashboardStats,
+  LogEntry,
+  Snapshot,
+  SnapshotSummary,
+  StorageTarget,
+  UpdateInfo,
+} from "../types";
+
+interface IpcResponse<T = unknown> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+async function rawInvoke<T>(method: string, params?: unknown): Promise<T> {
+  if (!isTauriRuntime()) {
+    return mockDaemonCall<T>(method, params);
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  const payload = params === undefined ? { method } : { method, params };
+  const resp = await invoke<IpcResponse<T>>("daemon_request", { request: payload });
+  if (!resp.ok) {
+    throw new Error(resp.error ?? `IPC call '${method}' failed`);
+  }
+  return resp.data as T;
+}
+
+export const havenApi = {
+  ensureDaemon: async (): Promise<boolean> => {
+    if (!isTauriRuntime()) return true;
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<boolean>("ensure_daemon");
+  },
+  status: () => rawInvoke<DaemonStatusInfo>("daemon_status"),
+  listJobs: () => rawInvoke<BackupJob[]>("list_jobs"),
+  upsertJob: (job: BackupJob) => rawInvoke<BackupJob>("upsert_job", job),
+  deleteJob: (job_id: string) => rawInvoke<boolean>("delete_job", { job_id }),
+  testTarget: (target: StorageTarget) => rawInvoke<string>("test_target", target),
+  runBackup: (job_id: string) => rawInvoke<{ run_id: string }>("run_backup", { job_id }),
+  pauseJob: (job_id: string) => rawInvoke<boolean>("pause_job", { job_id }),
+  resumeJob: (job_id: string) => rawInvoke<boolean>("resume_job", { job_id }),
+  cancelJob: (job_id: string) => rawInvoke<boolean>("cancel_job", { job_id }),
+  listSnapshots: (job_id?: string) =>
+    rawInvoke<SnapshotSummary[]>("list_snapshots", { job_id: job_id ?? null }),
+  inspectSnapshot: (job_id: string, snapshot_id: string) =>
+    rawInvoke<Snapshot>("inspect_snapshot", { job_id, snapshot_id }),
+  deleteSnapshot: (job_id: string, snapshot_id: string) =>
+    rawInvoke<boolean>("delete_snapshot", { job_id, snapshot_id }),
+  restore: (req: {
+    job_id: string;
+    snapshot_id: string;
+    paths: string[];
+    destination: string;
+    conflict: ConflictStrategy;
+  }) => rawInvoke<{ restored_files: number }>("restore", req),
+  verifyJob: (job_id: string) =>
+    rawInvoke<{
+      ok: boolean;
+      snapshots_checked: number;
+      chunks_checked: number;
+      duration_ms: number;
+    }>("verify_job", { job_id }),
+  pruneJob: (job_id: string) =>
+    rawInvoke<{
+      snapshots_removed: number;
+      snapshots_kept: number;
+      bytes_reclaimed: number;
+    }>("prune_job", { job_id }),
+  getStats: () => rawInvoke<DashboardStats>("get_stats"),
+  listLogs: (limit = 150, job_id?: string) =>
+    rawInvoke<LogEntry[]>("list_logs", { limit, job_id: job_id ?? null }),
+  getSettings: () => rawInvoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) => rawInvoke<AppSettings>("save_settings", settings),
+  exportSettings: (include_secrets: boolean, passphrase?: string) =>
+    rawInvoke<{ payload_b64: string; encrypted: boolean }>("export_settings", {
+      include_secrets,
+      passphrase: passphrase || null,
+    }),
+  importSettings: (payload_b64: string, passphrase?: string) =>
+    rawInvoke<{ imported_jobs: number }>("import_settings", {
+      payload_b64,
+      passphrase: passphrase || null,
+    }),
+  checkUpdates: () => rawInvoke<UpdateInfo>("check_updates"),
+  exportDiagnostics: () => rawInvoke<Record<string, unknown>>("export_diagnostics"),
+  openExternal: async (url: string) => {
+    if (isTauriRuntime()) {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  },
+  subscribeEvents: async (
+    onEvent: (evt: { event: string; payload: unknown }) => void
+  ): Promise<() => void> => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    const { listen } = await import("@tauri-apps/api/event");
+    const unlisten = await listen<{ event: string; payload: unknown }>(
+      "haven-daemon-event",
+      (e) => onEvent(e.payload)
+    );
+    return unlisten;
+  },
+};
+
+/* --- Interactive Browser Fallback Store (when previewed outside Tauri) --- */
+let mockSettings: AppSettings = {
+  autostart_daemon: true,
+  autostart_tray: true,
+  theme: "dark",
+  language: "de",
+  reduced_motion: false,
+  check_updates_automatically: true,
+  notify_on_success: true,
+  notify_on_failure: true,
+  notify_on_update: true,
+  default_bandwidth_limit_kib_s: 0,
+  log_retention_days: 30,
+};
+
+let mockJobs: BackupJob[] = [
+  {
+    id: "job-docs-nas",
+    name: "Dokumente & Projekte → NAS",
+    enabled: true,
+    sources: ["C:\\Users\\Tom\\Documents", "C:\\Users\\Tom\\Projects"],
+    target: { kind: "smb", share_path: "\\\\nas.local\\backups\\haven-docs" },
+    encryption_enabled: true,
+    cipher: "aes256_gcm",
+    schedule: { mode: "daily", hour: 20, minute: 0 },
+    catch_up_missed: true,
+    retention: { keep_last: 5, keep_daily: 7, keep_weekly: 4, keep_monthly: 12, keep_yearly: 2 },
+    include_patterns: [],
+    exclude_patterns: ["**/*.log"],
+    filter_presets: ["system_temp", "dev_caches"],
+    performance: {
+      max_bandwidth_kib_s: 0,
+      max_threads: 0,
+      compression_level: 3,
+      adaptive_compression: true,
+      pause_on_battery: true,
+      low_io_priority: true,
+      use_vss: true,
+    },
+    hooks: { abort_on_pre_failure: false },
+    created_at: new Date(Date.now() - 86400_000 * 14).toISOString(),
+    updated_at: new Date(Date.now() - 3600_000 * 4).toISOString(),
+    last_run_at: new Date(Date.now() - 3600_000 * 4).toISOString(),
+    last_status: "success",
+  },
+  {
+    id: "job-photos-usb",
+    name: "Fotos & RAW-Archiv → USB-Platte",
+    enabled: true,
+    sources: ["D:\\Photos"],
+    target: {
+      kind: "local",
+      path: "E:\\HavenBackups\\Photos",
+      usb_volume_label: "HAVEN_USB",
+      trigger_on_connect: true,
+    },
+    encryption_enabled: true,
+    cipher: "x_cha_cha20_poly1305",
+    schedule: { mode: "weekly", days: [6], hour: 18, minute: 30 },
+    catch_up_missed: true,
+    retention: { keep_last: 3, keep_daily: 5, keep_weekly: 8, keep_monthly: 12, keep_yearly: 3 },
+    include_patterns: [],
+    exclude_patterns: [],
+    filter_presets: ["os_junk"],
+    performance: {
+      max_bandwidth_kib_s: 0,
+      max_threads: 4,
+      compression_level: 3,
+      adaptive_compression: true,
+      pause_on_battery: true,
+      low_io_priority: true,
+      use_vss: true,
+    },
+    hooks: { abort_on_pre_failure: false },
+    created_at: new Date(Date.now() - 86400_000 * 30).toISOString(),
+    updated_at: new Date(Date.now() - 86400_000 * 2).toISOString(),
+    last_run_at: new Date(Date.now() - 86400_000 * 2).toISOString(),
+    last_status: "success",
+  },
+];
+
+let mockSnapshots: SnapshotSummary[] = [
+  {
+    id: "snap-a1b2c3d4",
+    job_id: "job-docs-nas",
+    job_name: "Dokumente & Projekte → NAS",
+    hostname: "WIN11-WORKSTATION",
+    created_at: new Date(Date.now() - 3600_000 * 4).toISOString(),
+    total_files: 14820,
+    total_bytes: 18_420_000_000,
+    stored_bytes: 4_120_000_000,
+    new_chunks: 184,
+    reused_chunks: 16210,
+    encrypted: true,
+  },
+  {
+    id: "snap-e5f6g7h8",
+    job_id: "job-photos-usb",
+    job_name: "Fotos & RAW-Archiv → USB-Platte",
+    hostname: "WIN11-WORKSTATION",
+    created_at: new Date(Date.now() - 86400_000 * 2).toISOString(),
+    total_files: 6412,
+    total_bytes: 64_800_000_000,
+    stored_bytes: 41_200_000_000,
+    new_chunks: 412,
+    reused_chunks: 58900,
+    encrypted: true,
+  },
+];
+
+async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
+  await new Promise((r) => setTimeout(r, 120));
+  switch (method) {
+    case "daemon_status":
+      return {
+        version: "0.1.0",
+        platform: "windows-x86_64 (Preview)",
+        uptime_seconds: 14820,
+        memory_bytes: 11_400_000,
+        active_jobs: [],
+        paused_jobs: [],
+        autostart_daemon: mockSettings.autostart_daemon,
+        update_info: null,
+      } as T;
+    case "list_jobs":
+      return [...mockJobs] as T;
+    case "upsert_job": {
+      const job = params as BackupJob;
+      const idx = mockJobs.findIndex((j) => j.id === job.id);
+      if (idx >= 0) mockJobs[idx] = job;
+      else mockJobs = [job, ...mockJobs];
+      return job as T;
+    }
+    case "delete_job": {
+      const { job_id } = params as { job_id: string };
+      mockJobs = mockJobs.filter((j) => j.id !== job_id);
+      return true as T;
+    }
+    case "test_target":
+      return "Verbindung erfolgreich getestet (Preview-Modus)" as T;
+    case "run_backup":
+      return { run_id: crypto.randomUUID() } as T;
+    case "list_snapshots":
+      return [...mockSnapshots] as T;
+    case "inspect_snapshot": {
+      const { snapshot_id } = params as { snapshot_id: string };
+      const base = mockSnapshots.find((s) => s.id === snapshot_id) ?? mockSnapshots[0];
+      return {
+        ...base,
+        cipher: "aes256_gcm",
+        files: [
+          { path: "Documents/Steuer_2026.pdf", is_dir: false, size: 2_410_000, modified_unix: 1735200000, permissions: 420, chunks: ["a1"] },
+          { path: "Documents/Vertraege/Mietvertrag.pdf", is_dir: false, size: 1_120_000, modified_unix: 1735100000, permissions: 420, chunks: ["b2"] },
+          { path: "Projects/haven/Cargo.toml", is_dir: false, size: 1840, modified_unix: 1735280000, permissions: 420, chunks: ["c3"] },
+          { path: "Projects/haven/src/main.rs", is_dir: false, size: 14_200, modified_unix: 1735281000, permissions: 420, chunks: ["d4"] },
+        ],
+      } as T;
+    }
+    case "delete_snapshot": {
+      const { snapshot_id } = params as { snapshot_id: string };
+      mockSnapshots = mockSnapshots.filter((s) => s.id !== snapshot_id);
+      return true as T;
+    }
+    case "restore":
+      return { restored_files: 4 } as T;
+    case "verify_job":
+      return { ok: true, snapshots_checked: 2, chunks_checked: 1840, duration_ms: 420 } as T;
+    case "prune_job":
+      return { snapshots_removed: 1, snapshots_kept: 2, bytes_reclaimed: 480_000_000 } as T;
+    case "get_stats":
+      return {
+        total_jobs: mockJobs.length,
+        active_jobs: mockJobs.filter((j) => j.enabled).length,
+        total_snapshots: mockSnapshots.length,
+        total_original_bytes: 83_220_000_000,
+        total_stored_bytes: 45_320_000_000,
+        dedup_savings_bytes: 37_900_000_000,
+        dedup_savings_percent: 45.5,
+        success_rate_percent: 100,
+        total_runs: 18,
+        failed_runs: 0,
+        avg_throughput_bps: 186_000_000,
+        recent_runs: [
+          {
+            id: "r1",
+            job_id: "job-docs-nas",
+            job_name: "Dokumente & Projekte → NAS",
+            action: "backup",
+            status: "success",
+            started_at: new Date(Date.now() - 3600_000 * 4).toISOString(),
+            finished_at: new Date(Date.now() - 3600_000 * 4 + 42_000).toISOString(),
+            duration_ms: 42_000,
+            files_processed: 14820,
+            bytes_original: 18_420_000_000,
+            bytes_stored: 420_000_000,
+            throughput_bps: 210_000_000,
+            snapshot_id: "snap-a1b2c3d4",
+            message: "Inkrementelles Backup erfolgreich (98.9% dedupliziert)",
+          },
+        ],
+        storage_by_job: {
+          "Dokumente & Projekte → NAS": [18_420_000_000, 4_120_000_000],
+          "Fotos & RAW-Archiv → USB-Platte": [64_800_000_000, 41_200_000_000],
+        },
+      } as T;
+    case "list_logs":
+      return [
+        { id: 3, timestamp: new Date(Date.now() - 3600_000 * 4).toISOString(), level: "info", job_id: "job-docs-nas", message: "Backup abgeschlossen: 14.820 Dateien, 184 neue Blöcke verschlüsselt gespeichert" },
+        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.1.0 bereit (IPC Named Pipe aktiv, RAM: 10.9 MiB)" },
+        { id: 1, timestamp: new Date(Date.now() - 86400_000).toISOString(), level: "info", job_id: "job-photos-usb", message: "USB-Laufwerk 'HAVEN_USB' erkannt — Auto-Backup gestartet" },
+      ] as T;
+    case "get_settings":
+      return { ...mockSettings } as T;
+    case "save_settings":
+      mockSettings = params as AppSettings;
+      return { ...mockSettings } as T;
+    case "export_settings":
+      return {
+        payload_b64: btoa(JSON.stringify({ settings: mockSettings, jobs: mockJobs }, null, 2)),
+        encrypted: Boolean((params as { passphrase?: string })?.passphrase),
+      } as T;
+    case "import_settings":
+      return { imported_jobs: mockJobs.length } as T;
+    case "check_updates":
+      return {
+        current_version: "0.1.0",
+        latest_version: "0.1.0",
+        update_available: false,
+        release_url: "https://github.com/TomateMozzarella/haven/releases",
+        release_notes: "Du nutzt bereits die aktuellste Version von Haven.",
+      } as T;
+    case "export_diagnostics":
+      return { generated_at: new Date().toISOString(), version: "0.1.0", mode: "preview" } as T;
+    default:
+      return null as T;
+  }
+}
+
+export type { BackupProgress };
