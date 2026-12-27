@@ -6,16 +6,61 @@ use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use tracing::warn;
 
-/// Send an OS desktop notification.
-pub fn send_desktop(title: &str, body: &str) {
-    let _ = notify_rust::Notification::new()
-        .summary(title)
-        .body(body)
-        .appname("Haven")
-        .show();
+#[cfg(target_os = "windows")]
+fn ensure_windows_aumid() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use std::sync::OnceLock;
+
+    static REGISTERED: OnceLock<()> = OnceLock::new();
+    REGISTERED.get_or_init(|| {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let key = r"HKCU\Software\Classes\AppUserModelId\Haven";
+        let _ = Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["add", key, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Haven", "/f"])
+            .status();
+
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(icon_path) = exe.parent().map(|d| d.join("haven.ico")).filter(|p| p.exists()) {
+                let icon_str = icon_path.to_string_lossy().to_string();
+                let _ = Command::new("reg")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .args(["add", key, "/v", "IconUri", "/t", "REG_SZ", "/d", &icon_str, "/f"])
+                    .status();
+            }
+        }
+    });
 }
 
-async fn send_webhook(client: &reqwest::Client, url: &str, title: &str, body: &str, is_error: bool) -> Result<()> {
+/// Send a native OS desktop notification (Windows Action Center under "Haven", or Linux desktop).
+pub fn send_desktop(title: &str, body: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        ensure_windows_aumid();
+        let _ = notify_rust::Notification::new()
+            .app_id("Haven")
+            .summary(title)
+            .body(body)
+            .show();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = notify_rust::Notification::new()
+            .summary(title)
+            .body(body)
+            .appname("Haven")
+            .show();
+    }
+}
+
+async fn send_webhook(
+    client: &reqwest::Client,
+    url: &str,
+    title: &str,
+    body: &str,
+    is_error: bool,
+) -> Result<()> {
     let payload = serde_json::json!({
         "content": format!("**{title}**\n{body}"),
         "text": format!("*{title}*\n{body}"),
@@ -58,6 +103,28 @@ async fn send_ntfy(
     Ok(())
 }
 
+async fn send_gotify(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    title: &str,
+    body: &str,
+    is_error: bool,
+) -> Result<()> {
+    let base = base_url.trim().trim_end_matches('/');
+    let url = format!("{base}/message?token={}", token.trim());
+    let payload = serde_json::json!({
+        "title": title,
+        "message": body,
+        "priority": if is_error { 8 } else { 5 }
+    });
+    let resp = client.post(&url).json(&payload).send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("Gotify returned HTTP {}", resp.status()));
+    }
+    Ok(())
+}
+
 async fn send_smtp(smtp: &SmtpConfig, title: &str, body: &str) -> Result<()> {
     if smtp.host.trim().is_empty() || smtp.from.trim().is_empty() || smtp.to.trim().is_empty() {
         return Err(anyhow!("SMTP host, sender (From), and recipient (To) are required"));
@@ -96,17 +163,33 @@ fn build_http_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
-/// Dispatch configured external notifications (Webhook, ntfy, SMTP).
+/// Dispatch configured external notifications (ntfy, Gotify, Webhook, SMTP).
 pub async fn send_external(settings: &AppSettings, title: &str, body: &str, is_error: bool) {
     if let Ok(client) = build_http_client() {
-        if let Some(url) = settings.webhook_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if let Err(e) = send_webhook(&client, url, title, body, is_error).await {
-                warn!(error = %e, "Webhook notification failed");
+        if settings.webhook_enabled {
+            if let Some(url) = settings.webhook_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Err(e) = send_webhook(&client, url, title, body, is_error).await {
+                    warn!(error = %e, "Webhook notification failed");
+                }
             }
         }
-        if let Some(topic) = settings.ntfy_topic.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if let Err(e) = send_ntfy(&client, settings.ntfy_url.as_deref(), topic, title, body, is_error).await {
-                warn!(error = %e, "ntfy notification failed");
+        if settings.ntfy_enabled {
+            if let Some(topic) = settings.ntfy_topic.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Err(e) =
+                    send_ntfy(&client, settings.ntfy_url.as_deref(), topic, title, body, is_error).await
+                {
+                    warn!(error = %e, "ntfy notification failed");
+                }
+            }
+        }
+        if settings.gotify_enabled {
+            if let (Some(url), Some(token)) = (
+                settings.gotify_url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                settings.gotify_token.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            ) {
+                if let Err(e) = send_gotify(&client, url, token, title, body, is_error).await {
+                    warn!(error = %e, "Gotify notification failed");
+                }
             }
         }
     }
@@ -118,14 +201,14 @@ pub async fn send_external(settings: &AppSettings, title: &str, body: &str, is_e
     }
 }
 
-/// Send an explicit test notification to a single channel (`desktop`, `webhook`, `ntfy`, `smtp`).
+/// Send an explicit test notification to a single channel (`desktop`, `ntfy`, `gotify`, `webhook`, `smtp`).
 pub async fn send_test(settings: &AppSettings, channel: &str) -> Result<String> {
-    let title = format!("Haven v{APP_VERSION} — Test Notification");
-    let body = "Notification delivery is configured and working.";
+    let title = format!("Haven v{APP_VERSION} — Test");
+    let body = "Notifications are configured and working.";
     match channel.trim().to_ascii_lowercase().as_str() {
         "desktop" => {
             send_desktop(&title, body);
-            Ok("Desktop notification dispatched".into())
+            Ok("Desktop notification sent".into())
         }
         "webhook" => {
             let url = settings
@@ -148,6 +231,23 @@ pub async fn send_test(settings: &AppSettings, channel: &str) -> Result<String> 
             let client = build_http_client()?;
             send_ntfy(&client, settings.ntfy_url.as_deref(), topic, &title, body, false).await?;
             Ok(format!("ntfy test notification sent to '{topic}'"))
+        }
+        "gotify" => {
+            let url = settings
+                .gotify_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("No Gotify server URL configured"))?;
+            let token = settings
+                .gotify_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("No Gotify app token configured"))?;
+            let client = build_http_client()?;
+            send_gotify(&client, url, token, &title, body, false).await?;
+            Ok("Gotify test notification sent".into())
         }
         "smtp" => {
             send_smtp(&settings.smtp, &title, body).await?;

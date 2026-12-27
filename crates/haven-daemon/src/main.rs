@@ -637,8 +637,13 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
         }
         IpcRequest::ExportSettings {
             include_secrets,
+            include_jobs,
+            include_settings,
             passphrase,
-        } => match state.db.export_bundle(include_secrets, passphrase.as_deref()) {
+        } => match state
+            .db
+            .export_bundle(include_secrets, include_jobs, include_settings, passphrase.as_deref())
+        {
             Ok(bytes) => IpcResponse::success(serde_json::json!({
                 "payload_b64": B64.encode(bytes),
                 "encrypted": passphrase.as_deref().map(|p| !p.is_empty()).unwrap_or(false),

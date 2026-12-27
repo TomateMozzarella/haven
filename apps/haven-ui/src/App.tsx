@@ -115,6 +115,8 @@ export function App() {
   const [versionsFile, setVersionsFile] = useState<string | null>(null);
 
   const [exportPassphrase, setExportPassphrase] = useState("");
+  const [exportIncludeJobs, setExportIncludeJobs] = useState(true);
+  const [exportIncludeSettings, setExportIncludeSettings] = useState(true);
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
   const [updateBtnState, setUpdateBtnState] = useState<ProgressButtonState>("idle");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -357,7 +359,7 @@ export function App() {
     await handleSaveSettings({ ...settings, [key]: value });
   };
 
-  const handleTestNotif = async (channel: "desktop" | "webhook" | "ntfy" | "smtp") => {
+  const handleTestNotif = async (channel: "desktop" | "webhook" | "ntfy" | "gotify" | "smtp") => {
     try {
       const msg = await havenApi.testNotification(channel);
       notify(msg);
@@ -402,7 +404,12 @@ export function App() {
 
   const handleExportSettings = async () => {
     try {
-      const res = await havenApi.exportSettings(exportIncludeSecrets, exportPassphrase || undefined);
+      const res = await havenApi.exportSettings(
+        exportIncludeSecrets,
+        exportPassphrase || undefined,
+        exportIncludeJobs,
+        exportIncludeSettings
+      );
       const rawBytes = Uint8Array.from(atob(res.payload_b64), (c) => c.charCodeAt(0));
       const blob = new Blob([rawBytes], {
         type: res.encrypted ? "application/octet-stream" : "application/json",
@@ -502,19 +509,6 @@ export function App() {
               <p className="truncate text-[11px] text-[var(--haven-muted)] mt-0.5">{t.subtitle}</p>
             </div>
           </div>
-
-          {/* Primary CTA */}
-          <button
-            type="button"
-            onClick={() => {
-              setEditingJob(null);
-              setEditorOpen(true);
-            }}
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 px-4 text-sm font-medium text-white shadow-xs transition cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-            {t.newBackup}
-          </button>
 
           {/* Vertical Gliding Navigation (Sky-Blue #0284c7 active pill, 250ms calm ease) */}
           <nav className="space-y-1" aria-label="Main navigation">
@@ -626,46 +620,82 @@ export function App() {
         )}
 
         <main className="no-scrollbar flex-1 overflow-y-auto px-7 py-6 space-y-6">
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              {currentTitle}
-            </h1>
-            {nav === "jobs" && (
-              <div className="flex items-center gap-2">
-                <SearchExpand
-                  value={jobQuery}
-                  onChange={setJobQuery}
-                  placeholder={t.searchJobs}
-                  reducedMotion={reducedMotion}
-                />
-                <button
-                  type="button"
-                  onClick={() => setImportOpen(true)}
-                  className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
-                >
-                  <Upload className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                  {t.importRepo}
-                </button>
-              </div>
-            )}
-            {nav === "logs" && (
-              <div className="flex items-center gap-2">
-                <SearchExpand
-                  value={logQuery}
-                  onChange={setLogQuery}
-                  placeholder={t.searchLogs}
-                  reducedMotion={reducedMotion}
-                />
-                <button
-                  type="button"
-                  onClick={handleExportDiagnostics}
-                  className="glass-surface h-10 rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
-                >
-                  {t.exportDiagnostics}
-                </button>
-              </div>
-            )}
-          </div>
+          {nav !== "settings" && (
+            <div className="flex items-center justify-between gap-3">
+              <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                {currentTitle}
+              </h1>
+              {nav === "overview" && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void refreshAll()}
+                    className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
+                  >
+                    <RefreshCw className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                    {t.refresh}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingJob(null);
+                      setEditorOpen(true);
+                    }}
+                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 px-4 text-sm font-medium text-white shadow-xs transition cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    {t.newBackup}
+                  </button>
+                </div>
+              )}
+              {nav === "jobs" && (
+                <div className="flex items-center gap-2">
+                  <SearchExpand
+                    value={jobQuery}
+                    onChange={setJobQuery}
+                    placeholder={t.searchJobs}
+                    reducedMotion={reducedMotion}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setImportOpen(true)}
+                    className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
+                  >
+                    <Upload className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                    {t.importRepo}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingJob(null);
+                      setEditorOpen(true);
+                    }}
+                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 px-4 text-sm font-medium text-white shadow-xs transition cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    {t.newBackup}
+                  </button>
+                </div>
+              )}
+              {nav === "logs" && (
+                <div className="flex items-center gap-2">
+                  <SearchExpand
+                    value={logQuery}
+                    onChange={setLogQuery}
+                    placeholder={t.searchLogs}
+                    reducedMotion={reducedMotion}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleExportDiagnostics}
+                    className="glass-surface inline-flex h-10 items-center rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
+                  >
+                    {t.exportDiagnostics}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {nav === "overview" && (
             <SkeletonHandoff
@@ -1241,15 +1271,24 @@ export function App() {
               lang={lang}
               t={t}
               daemonStatus={daemonStatus}
+              logs={logs}
               reducedMotion={reducedMotion}
               updateBtnState={updateBtnState}
               exportPassphrase={exportPassphrase}
+              exportIncludeJobs={exportIncludeJobs}
+              exportIncludeSettings={exportIncludeSettings}
               exportIncludeSecrets={exportIncludeSecrets}
               onUpdateSetting={handleUpdateSetting}
               onOpenOnboarding={() => setForceOnboarding(true)}
               onCheckUpdates={handleCheckUpdates}
               onTestNotif={handleTestNotif}
+              onRefreshLogs={async () => {
+                const fresh = await havenApi.listLogs(150);
+                setLogs(fresh);
+              }}
               onExportPassphraseChange={setExportPassphrase}
+              onExportIncludeJobsChange={setExportIncludeJobs}
+              onExportIncludeSettingsChange={setExportIncludeSettings}
               onExportIncludeSecretsChange={setExportIncludeSecrets}
               onExportSettings={handleExportSettings}
               onImportSettings={handleImportSettings}

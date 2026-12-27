@@ -109,11 +109,18 @@ export const havenApi = {
     rawInvoke<LogEntry[]>("list_logs", { limit, job_id: job_id ?? null }),
   getSettings: () => rawInvoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => rawInvoke<AppSettings>("save_settings", settings),
-  testNotification: (channel: "desktop" | "webhook" | "ntfy" | "smtp") =>
+  testNotification: (channel: "desktop" | "webhook" | "ntfy" | "gotify" | "smtp") =>
     rawInvoke<string>("test_notification", { channel }),
-  exportSettings: (include_secrets: boolean, passphrase?: string) =>
+  exportSettings: (
+    include_secrets: boolean,
+    passphrase?: string,
+    include_jobs = true,
+    include_settings = true
+  ) =>
     rawInvoke<{ payload_b64: string; encrypted: boolean }>("export_settings", {
       include_secrets,
+      include_jobs,
+      include_settings,
       passphrase: passphrase || null,
     }),
   importSettings: (payload_b64: string, passphrase?: string) =>
@@ -168,12 +175,20 @@ let mockSettings: AppSettings = {
   onboarding_completed: true,
   reduced_motion: false,
   check_updates_automatically: true,
-  notify_on_success: true,
+  desktop_notifications: true,
+  notify_on_success: false,
   notify_on_failure: true,
+  notify_on_target_offline: true,
+  notify_on_verify_warning: true,
   notify_on_update: true,
+  webhook_enabled: false,
   webhook_url: "",
+  ntfy_enabled: false,
   ntfy_url: "https://ntfy.sh",
   ntfy_topic: "",
+  gotify_enabled: false,
+  gotify_url: "",
+  gotify_token: "",
   smtp: {
     enabled: false,
     host: "",
@@ -317,7 +332,7 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
   switch (method) {
     case "daemon_status":
       return {
-        version: "0.3.2",
+        version: "0.3.3",
         platform: "windows-x86_64 (Preview)",
         uptime_seconds: 14820,
         memory_bytes: 11_400_000,
@@ -456,7 +471,7 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
     case "list_logs":
       return [
         { id: 3, timestamp: new Date(Date.now() - 3600_000 * 4).toISOString(), level: "info", job_id: "job-docs-nas", message: "Backup completed: 14,820 files (184 new chunks packed & encrypted)" },
-        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.3.2 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
+        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.3.3 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
         { id: 1, timestamp: new Date(Date.now() - 86400_000).toISOString(), level: "info", job_id: "job-photos-usb", message: "USB volume 'HAVEN_USB' detected — auto-backup started" },
       ] as T;
     case "get_settings":
@@ -473,14 +488,14 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
       return { imported_jobs: mockJobs.length } as T;
     case "check_updates":
       return {
-        current_version: "0.3.2",
-        latest_version: "0.3.2",
+        current_version: "0.3.3",
+        latest_version: "0.3.3",
         update_available: false,
         release_url: "https://github.com/TomateMozzarella/haven/releases",
         release_notes: "You are running the latest version of Haven.",
       } as T;
     case "export_diagnostics":
-      return { generated_at: new Date().toISOString(), version: "0.3.2", mode: "preview" } as T;
+      return { generated_at: new Date().toISOString(), version: "0.3.3", mode: "preview" } as T;
     default:
       return null as T;
   }

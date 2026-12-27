@@ -86,6 +86,10 @@ pub enum IpcRequest {
     },
     ExportSettings {
         include_secrets: bool,
+        #[serde(default = "default_export_true")]
+        include_jobs: bool,
+        #[serde(default = "default_export_true")]
+        include_settings: bool,
         passphrase: Option<String>,
     },
     ImportSettings {
@@ -97,6 +101,10 @@ pub enum IpcRequest {
     ExportDiagnostics,
     SubscribeEvents,
     Shutdown,
+}
+
+fn default_export_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

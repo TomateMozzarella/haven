@@ -654,15 +654,31 @@ pub struct AppSettings {
     pub onboarding_completed: bool,
     pub reduced_motion: bool,
     pub check_updates_automatically: bool,
+    #[serde(default = "default_true")]
+    pub desktop_notifications: bool,
     pub notify_on_success: bool,
     pub notify_on_failure: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_target_offline: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_verify_warning: bool,
     pub notify_on_update: bool,
     #[serde(default)]
+    pub webhook_enabled: bool,
+    #[serde(default)]
     pub webhook_url: Option<String>,
+    #[serde(default)]
+    pub ntfy_enabled: bool,
     #[serde(default)]
     pub ntfy_url: Option<String>,
     #[serde(default)]
     pub ntfy_topic: Option<String>,
+    #[serde(default)]
+    pub gotify_enabled: bool,
+    #[serde(default)]
+    pub gotify_url: Option<String>,
+    #[serde(default)]
+    pub gotify_token: Option<String>,
     #[serde(default)]
     pub smtp: SmtpConfig,
     pub default_bandwidth_limit_kib_s: u64,
@@ -679,12 +695,20 @@ impl Default for AppSettings {
             onboarding_completed: false,
             reduced_motion: false,
             check_updates_automatically: true,
-            notify_on_success: true,
+            desktop_notifications: true,
+            notify_on_success: false,
             notify_on_failure: true,
+            notify_on_target_offline: true,
+            notify_on_verify_warning: true,
             notify_on_update: true,
+            webhook_enabled: false,
             webhook_url: None,
+            ntfy_enabled: false,
             ntfy_url: Some("https://ntfy.sh".into()),
             ntfy_topic: None,
+            gotify_enabled: false,
+            gotify_url: None,
+            gotify_token: None,
             smtp: SmtpConfig::default(),
             default_bandwidth_limit_kib_s: 0,
             log_retention_days: 30,
@@ -699,6 +723,8 @@ pub struct SettingsExportBundle {
     pub app_version: String,
     pub exported_at: DateTime<Utc>,
     pub includes_secrets: bool,
+    #[serde(default = "default_true")]
+    pub includes_settings: bool,
     pub settings: AppSettings,
     pub jobs: Vec<BackupJob>,
 }

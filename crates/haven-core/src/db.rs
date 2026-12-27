@@ -491,12 +491,23 @@ impl HavenDb {
     pub fn export_bundle(
         &self,
         include_secrets: bool,
+        include_jobs: bool,
+        include_settings: bool,
         passphrase: Option<&str>,
     ) -> Result<Vec<u8>> {
-        let mut settings = self.get_settings()?;
-        let mut jobs = self.list_jobs()?;
+        let mut settings = if include_settings {
+            self.get_settings()?
+        } else {
+            AppSettings::default()
+        };
+        let mut jobs = if include_jobs {
+            self.list_jobs()?
+        } else {
+            Vec::new()
+        };
         if !include_secrets {
             settings.smtp.password = None;
+            settings.gotify_token = None;
             for j in &mut jobs {
                 j.passphrase = None;
                 strip_target_secrets(&mut j.target);
@@ -510,6 +521,7 @@ impl HavenDb {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             exported_at: Utc::now(),
             includes_secrets: include_secrets,
+            includes_settings: include_settings,
             settings,
             jobs,
         };
@@ -528,7 +540,9 @@ impl HavenDb {
             data.to_vec()
         };
         let bundle: SettingsExportBundle = serde_json::from_slice(&raw)?;
-        self.save_settings(&bundle.settings)?;
+        if bundle.includes_settings {
+            self.save_settings(&bundle.settings)?;
+        }
         let count = bundle.jobs.len();
         for job in &bundle.jobs {
             self.upsert_job(job)?;

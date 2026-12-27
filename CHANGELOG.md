@@ -5,6 +5,22 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-27
+
+### Added
+- **Gotify & Granular Notification Controls**: Redesigned the Notifications tab into a 2-column layout with per-event toggles (backup errors, target unreachable, integrity warnings, completed backups, new version available) and tabbed external channels (**ntfy**, **Gotify**, **Webhook**, **Email**) with individual enable toggles and test buttons.
+- **Native Windows Action Center Notifications (`AppUserModelId`)**: Registers `Haven` as a native Windows Action Center `AppUserModelId` with the Haven icon so desktop toasts display under **Haven** instead of Windows PowerShell.
+- **Selective Settings Export**: Choose exactly what to include when exporting (**Backup Jobs**, **App Settings & Notifications**, and **Credentials & Passphrases**).
+- **Live Daemon Logs in Diagnostics**: Added a live refreshable daemon log panel inside Settings → Diagnostics along with the `Shield` tab icon.
+
+### Changed
+- **Overview & Settings Layout Parity**: Moved **+ New Backup** out of the sidebar into the top-right header of Overview and Backups, aligned the larger `h-11` Settings `TabPillGlide` directly alongside the `Settings` title (removing the extra subtitle), and split General settings into dedicated **Appearance** and **Daemon & Autostart** cards.
+- **Uniform `h-10` Controls & Smooth Search**: Unified search bar and action button heights (`h-10`), replaced Framer layout distortion on `SearchExpand` with a smooth CSS width glide, and added clear Light/Dark hover feedback to all modal close buttons.
+
+### Fixed
+- **Automatic Relaunch After In-App Update**: Silent Inno Setup updates now wait for installation to complete via a hidden helper and automatically relaunch `havend.exe` and `haven-ui.exe`.
+- **High-DPI Installer Artwork**: Regenerated `wizard-sidebar.bmp` (`328×628`) and `wizard-small.bmp` (`110×116`) at 2× DPI on Haven's frosted light canvas with clean alpha defringing, eliminating jagged white cutout edges.
+
 ## [0.3.2] - 2026-12-27
 
 ### Added

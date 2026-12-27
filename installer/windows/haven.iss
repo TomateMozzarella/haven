@@ -3,7 +3,7 @@
 
 #define MyAppName "Haven"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.2"
+  #define MyAppVersion "0.3.3"
 #endif
 #define MyAppPublisher "TomateMozzarella"
 #define MyAppURL "https://github.com/TomateMozzarella/haven"
@@ -73,7 +73,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "HavenTray"; Flags: deletevalue
 
 [Run]
-Filename: "{app}\{#MyDaemonExeName}"; Flags: nowait runhidden skipifsilent
+Filename: "{app}\{#MyDaemonExeName}"; Flags: nowait runhidden
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]

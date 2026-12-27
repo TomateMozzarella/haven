@@ -216,14 +216,14 @@ export function TabPillGlide<T extends string>({
   activeId: T;
   onChange: (id: T) => void;
   layoutId?: string;
-  size?: "sm" | "md";
+  size?: "sm" | "md" | "lg";
   fullWidth?: boolean;
   className?: string;
   reducedMotion?: boolean;
 }) {
   const reduced = useReducedMotionPref(reducedMotion);
-  const containerHeight = size === "sm" ? "h-9" : "h-10";
-  const btnCls = size === "sm" ? "px-3 text-xs" : "px-3.5 text-sm";
+  const containerHeight = size === "lg" ? "h-11" : size === "sm" ? "h-9" : "h-10";
+  const btnCls = size === "lg" ? "px-4 text-sm" : size === "sm" ? "px-3 text-xs" : "px-3.5 text-sm";
   return (
     <div
       role="tablist"
@@ -618,7 +618,7 @@ export function OriginAwareMenu({
   );
 }
 
-/* 12. SEARCH EXPAND — uniform h-10 rounded-xl glass search field */
+/* 12. SEARCH EXPAND — uniform h-10 rounded-xl glass search field with smooth width glide */
 export function SearchExpand({
   value,
   onChange,
@@ -637,13 +637,13 @@ export function SearchExpand({
   const isOpen = expanded || value.length > 0;
 
   return (
-    <motion.div
-      layout={!reduced}
-      transition={{ duration: 0.25, ease: EASE_CALM }}
-      className={`glass-surface inline-flex h-10 items-center overflow-hidden rounded-xl transition-colors ${
+    <div
+      className={`glass-surface inline-flex h-10 shrink-0 items-center overflow-hidden rounded-xl ${
+        reduced ? "" : "transition-[width,border-color,padding] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]"
+      } ${
         isOpen
-          ? "w-64 px-3 border-sky-600/45"
-          : "w-10 justify-center hover:border-sky-600/40"
+          ? "w-64 px-3 border-sky-600/45 ring-2 ring-sky-600/15"
+          : "w-10 px-0 justify-center hover:border-sky-600/40"
       }`}
     >
       <button
@@ -651,25 +651,26 @@ export function SearchExpand({
         aria-label="Suche öffnen"
         onClick={() => {
           setExpanded(true);
-          setTimeout(() => inputRef.current?.focus(), 60);
+          setTimeout(() => inputRef.current?.focus(), 40);
         }}
-        className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer shrink-0"
+        className="flex h-10 w-10 shrink-0 items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
       >
         <Search className="h-4 w-4" />
       </button>
-      {isOpen && (
-        <input
-          ref={inputRef}
-          type="search"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onBlur={() => {
-            if (!value) setExpanded(false);
-          }}
-          placeholder={placeholder}
-          className="ml-2.5 w-full bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none"
-        />
-      )}
+      <input
+        ref={inputRef}
+        type="search"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={() => {
+          if (!value) setExpanded(false);
+        }}
+        placeholder={placeholder}
+        tabIndex={isOpen ? 0 : -1}
+        className={`bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none ${
+          isOpen ? "w-full pr-1 opacity-100" : "w-0 p-0 opacity-0 pointer-events-none"
+        }`}
+      />
       {value && (
         <button
           type="button"
@@ -678,12 +679,12 @@ export function SearchExpand({
             onChange("");
             setExpanded(false);
           }}
-          className="ml-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+          className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
         >
-          <X className="h-4 w-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       )}
-    </motion.div>
+    </div>
   );
 }
 
