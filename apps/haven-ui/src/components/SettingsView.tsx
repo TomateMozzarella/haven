@@ -62,35 +62,38 @@ export function SettingsView({
   const [category, setCategory] = useState<SettingsCategory>("general");
 
   const inputCls =
-    "w-full rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-xs text-[var(--haven-text)] placeholder:text-[var(--haven-muted)] focus:border-[var(--haven-accent)] focus:outline-none";
+    "glass-surface h-10 w-full rounded-xl px-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20 transition";
+
+  const secondaryBtnCls =
+    "glass-surface inline-flex h-10 items-center justify-center gap-2 rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer";
 
   return (
     <div className="space-y-5">
-      {/* Synvero-style Category Bar */}
+      {/* Category Bar (h-10 rounded-xl TabPillGlide) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-[var(--haven-muted)]">{t.settingsSubtitle}</p>
+        <p className="text-sm text-slate-500 dark:text-slate-400">{t.settingsSubtitle}</p>
         <TabPillGlide
           layoutId="settings-category-tabs"
-          size="sm"
+          size="md"
           activeId={category}
           onChange={setCategory}
           reducedMotion={reducedMotion}
           items={[
-            { id: "general", label: t.settingsTabGeneral, icon: <Sliders className="h-3.5 w-3.5" /> },
+            { id: "general", label: t.settingsTabGeneral, icon: <Sliders className="h-4 w-4" /> },
             {
               id: "notifications",
               label: t.settingsTabNotifications,
-              icon: <Bell className="h-3.5 w-3.5" />,
+              icon: <Bell className="h-4 w-4" />,
             },
             {
               id: "backup",
               label: t.settingsTabBackupImport,
-              icon: <Download className="h-3.5 w-3.5" />,
+              icon: <Download className="h-4 w-4" />,
             },
             {
               id: "diagnostics",
               label: t.settingsTabDiagnostics,
-              icon: <Activity className="h-3.5 w-3.5" />,
+              icon: <Activity className="h-4 w-4" />,
             },
           ]}
         />
@@ -100,13 +103,17 @@ export function SettingsView({
       {category === "general" && (
         <div className="space-y-4">
           <section className="glass-card rounded-2xl p-5 space-y-4">
-            <h2 className="text-sm font-semibold">{t.settingsDaemonTitle}</h2>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {t.settingsDaemonTitle}
+            </h2>
 
             <div className="flex flex-wrap items-center justify-between gap-3 py-1">
-              <span className="text-sm font-medium">{t.languageLabel}</span>
+              <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                {t.languageLabel}
+              </span>
               <TabPillGlide
                 layoutId="settings-language-pill"
-                size="sm"
+                size="md"
                 activeId={lang}
                 onChange={(code) => void onUpdateSetting("language", code)}
                 reducedMotion={reducedMotion}
@@ -118,10 +125,12 @@ export function SettingsView({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--haven-border)] pt-4">
-              <span className="text-sm font-medium">{t.themeLabel}</span>
+              <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                {t.themeLabel}
+              </span>
               <TabPillGlide
                 layoutId="settings-theme-pill"
-                size="sm"
+                size="md"
                 activeId={settings.theme}
                 onChange={(mode) => void onUpdateSetting("theme", mode)}
                 reducedMotion={reducedMotion}
@@ -151,19 +160,17 @@ export function SettingsView({
             </div>
 
             <div className="border-t border-[var(--haven-border)] pt-4">
-              <button
-                type="button"
-                onClick={onOpenOnboarding}
-                className="inline-flex items-center gap-2 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3.5 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
-              >
-                <Wand2 className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+              <button type="button" onClick={onOpenOnboarding} className={secondaryBtnCls}>
+                <Wand2 className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                 {t.openSetupAssistant}
               </button>
             </div>
           </section>
 
           <section className="glass-card rounded-2xl p-5 space-y-4">
-            <h2 className="text-sm font-semibold">{t.updatesSectionTitle}</h2>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {t.updatesSectionTitle}
+            </h2>
             <ToggleSquash
               checked={settings.check_updates_automatically}
               onChange={(v) => void onUpdateSetting("check_updates_automatically", v)}
@@ -172,10 +179,10 @@ export function SettingsView({
               reducedMotion={reducedMotion}
             />
             <div className="flex items-center justify-between border-t border-[var(--haven-border)] pt-4">
-              <span className="text-xs text-[var(--haven-muted)]">
+              <span className="text-sm text-slate-600 dark:text-slate-300">
                 {t.installedVersion}:{" "}
-                <strong className="text-[var(--haven-text)]">
-                  v{daemonStatus?.version ?? "0.3.1"}
+                <strong className="text-slate-900 dark:text-slate-100">
+                  v{daemonStatus?.version ?? "0.3.2"}
                 </strong>
               </span>
               <ButtonToProgress
@@ -183,7 +190,7 @@ export function SettingsView({
                 idleLabel={t.checkUpdates}
                 runningLabel={t.checkingGithub}
                 doneLabel={t.checked}
-                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                icon={<RefreshCw className="h-4 w-4" />}
                 onClick={() => void onCheckUpdates()}
                 reducedMotion={reducedMotion}
               />
@@ -197,11 +204,13 @@ export function SettingsView({
         <div className="space-y-4">
           <section className="glass-card rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">{t.settingsTabNotifications}</h2>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {t.settingsTabNotifications}
+              </h2>
               <button
                 type="button"
                 onClick={() => void onTestNotif("desktop")}
-                className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-1.5 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
+                className={secondaryBtnCls}
               >
                 {t.testDesktop}
               </button>
@@ -223,11 +232,13 @@ export function SettingsView({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-[var(--haven-border)] pt-4">
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs text-[var(--haven-muted)]">{t.webhookLabel}</label>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    {t.webhookLabel}
+                  </label>
                   <button
                     type="button"
                     onClick={() => void onTestNotif("webhook")}
-                    className="text-[11px] font-medium text-[var(--haven-accent)] hover:underline cursor-pointer"
+                    className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
                   >
                     {t.sendTest}
                   </button>
@@ -241,11 +252,13 @@ export function SettingsView({
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs text-[var(--haven-muted)]">{t.ntfyTopicLabel}</label>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    {t.ntfyTopicLabel}
+                  </label>
                   <button
                     type="button"
                     onClick={() => void onTestNotif("ntfy")}
-                    className="text-[11px] font-medium text-[var(--haven-accent)] hover:underline cursor-pointer"
+                    className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
                   >
                     {t.sendTest}
                   </button>
@@ -263,13 +276,15 @@ export function SettingsView({
           <section className="glass-card rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Mail className="h-4 w-4 text-[var(--haven-accent)]" />
-                <h2 className="text-sm font-semibold">{t.smtpTitle}</h2>
+                <Mail className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {t.smtpTitle}
+                </h2>
               </div>
               <button
                 type="button"
                 onClick={() => void onTestNotif("smtp")}
-                className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-1.5 text-xs font-medium text-[var(--haven-accent)] hover:border-[var(--haven-accent-border)] cursor-pointer"
+                className={secondaryBtnCls}
               >
                 {t.sendTest}
               </button>
@@ -358,8 +373,10 @@ export function SettingsView({
       {category === "backup" && (
         <section className="glass-card rounded-2xl p-5 space-y-4">
           <div>
-            <h2 className="text-sm font-semibold">{t.exportImportTitle}</h2>
-            <p className="text-xs text-[var(--haven-muted)] mt-1">{t.exportImportDesc}</p>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {t.exportImportTitle}
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t.exportImportDesc}</p>
           </div>
 
           <div className="space-y-3">
@@ -382,13 +399,13 @@ export function SettingsView({
             <button
               type="button"
               onClick={() => void onExportSettings()}
-              className="inline-flex items-center gap-2 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-4 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] transition cursor-pointer"
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 px-4 text-sm font-medium text-white shadow-xs transition cursor-pointer"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-4 w-4" />
               {t.exportSettings}
             </button>
-            <label className="inline-flex items-center gap-2 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-4 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer">
-              <Upload className="h-3.5 w-3.5" />
+            <label className={secondaryBtnCls}>
+              <Upload className="h-4 w-4" />
               {t.importSettings}
               <input
                 type="file"
@@ -404,39 +421,47 @@ export function SettingsView({
       {/* CATEGORY 4: DIAGNOSTICS */}
       {category === "diagnostics" && (
         <section className="glass-card rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold">{t.daemonStatusTitle}</h2>
-              <p className="text-xs text-[var(--haven-muted)] mt-0.5">{t.diagnosticsDesc}</p>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {t.daemonStatusTitle}
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                {t.diagnosticsDesc}
+              </p>
             </div>
             <button
               type="button"
               onClick={() => void onExportDiagnostics()}
-              className="inline-flex items-center gap-2 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3.5 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
+              className={secondaryBtnCls}
             >
-              <FileDown className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+              <FileDown className="h-4 w-4 text-sky-600 dark:text-sky-400" />
               {t.exportDiagnostics}
             </button>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[var(--haven-border)]">
-            <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/50 p-3">
-              <div className="text-[11px] text-[var(--haven-muted)]">{t.installedVersion}</div>
-              <div className="mt-1 text-sm font-semibold">v{daemonStatus?.version ?? "0.3.1"}</div>
+            <div className="glass-surface rounded-xl p-3.5">
+              <div className="text-xs text-slate-500 dark:text-slate-400">{t.installedVersion}</div>
+              <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                v{daemonStatus?.version ?? "0.3.2"}
+              </div>
             </div>
-            <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/50 p-3">
-              <div className="text-[11px] text-[var(--haven-muted)]">{t.platform}</div>
-              <div className="mt-1 text-sm font-semibold">{daemonStatus?.platform ?? "—"}</div>
+            <div className="glass-surface rounded-xl p-3.5">
+              <div className="text-xs text-slate-500 dark:text-slate-400">{t.platform}</div>
+              <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {daemonStatus?.platform ?? "—"}
+              </div>
             </div>
-            <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/50 p-3">
-              <div className="text-[11px] text-[var(--haven-muted)]">{t.daemonRam}</div>
-              <div className="mt-1 text-sm font-semibold">
+            <div className="glass-surface rounded-xl p-3.5">
+              <div className="text-xs text-slate-500 dark:text-slate-400">{t.daemonRam}</div>
+              <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {daemonStatus ? formatBytes(daemonStatus.memory_bytes) : "—"}
               </div>
             </div>
-            <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/50 p-3">
-              <div className="text-[11px] text-[var(--haven-muted)]">{t.kpiDaemonUptime}</div>
-              <div className="mt-1 text-sm font-semibold">
+            <div className="glass-surface rounded-xl p-3.5">
+              <div className="text-xs text-slate-500 dark:text-slate-400">{t.kpiDaemonUptime}</div>
+              <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {daemonStatus ? formatUptime(daemonStatus.uptime_seconds) : "—"}
               </div>
             </div>

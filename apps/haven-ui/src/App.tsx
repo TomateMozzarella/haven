@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   Activity,
@@ -55,12 +55,17 @@ import {
 } from "./lib/format";
 import { getDict, type Lang } from "./lib/i18n";
 import {
+  BadgePop,
   ButtonToProgress,
+  EASE_CALM,
   HoldToConfirm,
+  NumberOdometer,
   OriginAwareMenu,
   type ProgressButtonState,
   SearchExpand,
   SkeletonHandoff,
+  type ToastItem,
+  ToastStack,
   ToggleSquash,
   VelocityTilt,
 } from "./components/interactions";
@@ -112,15 +117,24 @@ export function App() {
   const [exportPassphrase, setExportPassphrase] = useState("");
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
   const [updateBtnState, setUpdateBtnState] = useState<ProgressButtonState>("idle");
-  const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const windowShownRef = useRef(false);
+  const prevDarkRef = useRef<boolean | null>(null);
 
   const lang: Lang = settings?.language === "en" ? "en" : "de";
   const t = useMemo(() => getDict(lang), [lang]);
   const reducedMotion = settings?.reduced_motion ?? false;
 
-  const notify = useCallback((text: string, kind: "ok" | "err" = "ok") => {
-    setToast({ kind, text });
-    setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 4200);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((cur) => cur.filter((item) => item.id !== id));
+  }, []);
+
+  const notify = useCallback((text: string, kind: "ok" | "warn" | "err" = "ok") => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((cur) => [...cur.slice(-3), { id, kind, text }]);
+    setTimeout(() => {
+      setToasts((cur) => cur.filter((item) => item.id !== id));
+    }, 4200);
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -156,20 +170,52 @@ export function App() {
     return () => clearInterval(timer);
   }, [refreshAll]);
 
-  // Apply System / Dark / Light theme cleanly (Synvero pattern)
+  // Apply Light/Dark theme + Windows 11 DWM Caption Color + Anti-Flash window.show() + Dark Mode Wipe
   useEffect(() => {
     const root = document.documentElement;
     root.lang = lang;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
+
+    const applyTheme = async (animateWipe: boolean) => {
       const mode = settings?.theme ?? "system";
       const isDark = mode === "dark" || (mode === "system" && mq.matches);
-      root.classList.toggle("dark", isDark);
+      const changed = prevDarkRef.current !== null && prevDarkRef.current !== isDark;
+      prevDarkRef.current = isDark;
+
+      const commitDom = () => {
+        root.classList.toggle("dark", isDark);
+      };
+
+      const docWithVt = document as Document & {
+        startViewTransition?: (cb: () => void) => unknown;
+      };
+      if (animateWipe && changed && !reducedMotion && docWithVt.startViewTransition) {
+        docWithVt.startViewTransition(commitDom);
+      } else {
+        commitDom();
+      }
+
+      try {
+        await havenApi.setWindowTheme(isDark);
+      } catch {
+        // Ignore outside Tauri
+      }
+
+      if (!windowShownRef.current && settings !== null) {
+        windowShownRef.current = true;
+        requestAnimationFrame(() => {
+          void havenApi.showMainWindow();
+        });
+      }
     };
-    apply();
-    mq.addEventListener("change", apply);
-    return () => mq.removeEventListener("change", apply);
-  }, [settings?.theme, lang]);
+
+    void applyTheme(true);
+    const onSystemChange = () => {
+      void applyTheme(true);
+    };
+    mq.addEventListener("change", onSystemChange);
+    return () => mq.removeEventListener("change", onSystemChange);
+  }, [settings, lang, reducedMotion]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -464,13 +510,13 @@ export function App() {
               setEditingJob(null);
               setEditorOpen(true);
             }}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3.5 py-2.5 text-xs font-semibold text-[var(--haven-accent-ink)] shadow-xs transition cursor-pointer"
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 px-4 text-sm font-medium text-white shadow-xs transition cursor-pointer"
           >
             <Plus className="h-4 w-4" />
             {t.newBackup}
           </button>
 
-          {/* Vertical Gliding Navigation */}
+          {/* Vertical Gliding Navigation (Sky-Blue #0284c7 active pill, 250ms calm ease) */}
           <nav className="space-y-1" aria-label="Main navigation">
             {navItems.map((item) => {
               const active = nav === item.id;
@@ -479,17 +525,17 @@ export function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setNav(item.id)}
-                  className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                  className={`relative flex h-10 w-full items-center justify-between rounded-xl px-3.5 text-sm font-medium transition-colors cursor-pointer ${
                     active
-                      ? "text-[var(--haven-accent)]"
-                      : "text-[var(--haven-muted)] hover:text-[var(--haven-text)]"
+                      ? "text-white"
+                      : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
                   }`}
                 >
                   {active && (
                     <motion.span
                       layoutId={reducedMotion ? undefined : "haven-sidebar-pill"}
-                      transition={{ type: "spring", stiffness: 480, damping: 34 }}
-                      className="absolute inset-0 rounded-xl bg-[var(--haven-accent-soft)] border border-[var(--haven-accent-border)]"
+                      transition={{ duration: 0.25, ease: EASE_CALM }}
+                      className="absolute inset-0 rounded-xl bg-sky-600 shadow-xs"
                     />
                   )}
                   <span className="relative z-10 inline-flex items-center gap-2.5">
@@ -497,8 +543,12 @@ export function App() {
                     {item.label}
                   </span>
                   {item.badge !== undefined && item.badge > 0 && (
-                    <span className="relative z-10 rounded-full bg-[var(--haven-accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--haven-accent)]">
-                      {item.badge}
+                    <span className="relative z-10">
+                      <BadgePop
+                        value={item.badge}
+                        active={active}
+                        reducedMotion={reducedMotion}
+                      />
                     </span>
                   )}
                 </button>
@@ -508,13 +558,13 @@ export function App() {
         </div>
 
         {/* Bottom Daemon Status & Quick Controls */}
-        <div className="space-y-3 border-t border-[var(--haven-border)] pt-3">
-          <div className="flex items-center justify-between rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/60 px-3 py-2 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <span className="h-2 w-2 rounded-full bg-[var(--haven-accent)]" />
+        <div className="space-y-2.5 border-t border-[var(--haven-border)] pt-3">
+          <div className="glass-surface flex h-10 items-center justify-between rounded-xl px-3.5 text-xs">
+            <span className="inline-flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
+              <span className="h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
               Daemon
             </span>
-            <span className="text-[var(--haven-muted)]">
+            <span className="text-slate-500 dark:text-slate-400 tabular-nums">
               {daemonStatus ? formatBytes(daemonStatus.memory_bytes) : t.daemonConnected}
             </span>
           </div>
@@ -524,7 +574,7 @@ export function App() {
               type="button"
               onClick={() => handleUpdateSetting("language", lang === "de" ? "en" : "de")}
               title={t.languageLabel}
-              className="flex-1 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface)] py-1.5 text-[11px] font-semibold uppercase text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+              className="glass-surface flex h-10 flex-1 items-center justify-center rounded-xl text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
             >
               {lang}
             </button>
@@ -532,23 +582,23 @@ export function App() {
               type="button"
               onClick={cycleTheme}
               title={t.themeLabel}
-              className="flex flex-1 items-center justify-center rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface)] py-1.5 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+              className="glass-surface flex h-10 flex-1 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
             >
               {settings?.theme === "light" ? (
-                <Sun className="h-3.5 w-3.5" />
+                <Sun className="h-4 w-4" />
               ) : settings?.theme === "dark" ? (
-                <Moon className="h-3.5 w-3.5" />
+                <Moon className="h-4 w-4" />
               ) : (
-                <Monitor className="h-3.5 w-3.5" />
+                <Monitor className="h-4 w-4" />
               )}
             </button>
             <button
               type="button"
               onClick={() => setAboutOpen(true)}
               title={t.helpAbout}
-              className="flex flex-1 items-center justify-center rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface)] py-1.5 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+              className="glass-surface flex h-10 flex-1 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
             >
-              <HelpCircle className="h-3.5 w-3.5" />
+              <HelpCircle className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -557,8 +607,8 @@ export function App() {
       {/* Main Content Area */}
       <div className="flex flex-1 flex-col overflow-hidden">
         {updateInfo?.update_available && (
-          <div className="border-b border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)] px-6 py-2.5 flex items-center justify-between text-xs">
-            <span className="inline-flex items-center gap-2 text-[var(--haven-accent)] font-medium">
+          <div className="border-b border-sky-600/25 bg-sky-600/10 px-6 py-2.5 flex items-center justify-between text-sm">
+            <span className="inline-flex items-center gap-2 text-sky-700 dark:text-sky-400 font-medium">
               <Sparkles className="h-4 w-4" />
               {t.updateBanner} <strong>v{updateInfo.latest_version}</strong> {t.updateAvailableText} v
               {updateInfo.current_version}).
@@ -569,15 +619,17 @@ export function App() {
               runningLabel={t.updateLoading}
               doneLabel={t.updateDone}
               onClick={handleInstallUpdate}
-              icon={<Download className="h-3.5 w-3.5" />}
+              icon={<Download className="h-4 w-4" />}
               reducedMotion={reducedMotion}
             />
           </div>
         )}
 
-        <main className="thin-scroll flex-1 overflow-y-auto px-7 py-6 space-y-6">
-          <div className="flex items-center justify-between">
-            <h1 className="text-xl font-semibold tracking-tight">{currentTitle}</h1>
+        <main className="no-scrollbar flex-1 overflow-y-auto px-7 py-6 space-y-6">
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+              {currentTitle}
+            </h1>
             {nav === "jobs" && (
               <div className="flex items-center gap-2">
                 <SearchExpand
@@ -589,9 +641,9 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setImportOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)] px-3 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
+                  className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
                 >
-                  <Upload className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+                  <Upload className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                   {t.importRepo}
                 </button>
               </div>
@@ -607,7 +659,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={handleExportDiagnostics}
-                  className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)] px-3 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
+                  className="glass-surface h-10 rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
                 >
                   {t.exportDiagnostics}
                 </button>
@@ -660,12 +712,14 @@ export function App() {
                       reducedMotion={reducedMotion}
                       className="glass-card rounded-2xl p-5"
                     >
-                      <div className="flex items-center justify-between text-xs text-[var(--haven-muted)]">
+                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                         <span>{kpi.label}</span>
                         {kpi.icon}
                       </div>
-                      <div className="mt-2 text-2xl font-bold tracking-tight">{kpi.value}</div>
-                      <div className="mt-1 text-xs text-[var(--haven-muted)]">{kpi.sub}</div>
+                      <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                        <NumberOdometer value={kpi.value} reducedMotion={reducedMotion} />
+                      </div>
+                      <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">{kpi.sub}</div>
                     </VelocityTilt>
                   ))}
                 </div>
@@ -782,12 +836,12 @@ export function App() {
                           </div>
                           <div className="text-right">
                             <span
-                              className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                                 run.status === "success"
-                                  ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
+                                  ? "bg-emerald-600/12 text-emerald-600 dark:text-emerald-400"
                                   : run.status === "failed"
-                                  ? "bg-rose-500/15 text-rose-400"
-                                  : "bg-amber-500/15 text-amber-400"
+                                  ? "bg-rose-600/12 text-rose-600 dark:text-rose-400"
+                                  : "bg-amber-600/12 text-amber-600 dark:text-amber-400"
                               }`}
                             >
                               {run.status === "success" ? t.statusSuccess : run.status}
@@ -1289,19 +1343,7 @@ export function App() {
         onExportDiagnostics={handleExportDiagnostics}
       />
 
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl ${
-            toast.kind === "err"
-              ? "border-rose-500/40 bg-rose-950/90 text-rose-200"
-              : "border-[var(--haven-accent-border)] bg-[var(--haven-surface-elevated)] text-[var(--haven-text)]"
-          }`}
-        >
-          {toast.text}
-        </div>
-      )}
+      <ToastStack toasts={toasts} onDismiss={dismissToast} reducedMotion={reducedMotion} />
     </div>
   );
 }

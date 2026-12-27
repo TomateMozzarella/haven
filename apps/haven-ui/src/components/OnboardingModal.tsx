@@ -15,7 +15,7 @@ export function OnboardingModal({
   onComplete: () => Promise<void>;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm">
       <div className="glass-card w-full max-w-md rounded-2xl p-6 shadow-2xl">
         <div className="flex flex-col items-center text-center">
           <img
@@ -23,16 +23,20 @@ export function OnboardingModal({
             alt="Haven"
             className="mb-3 h-16 w-16 object-contain"
           />
-          <h1 className="text-xl font-semibold tracking-tight">{t.onboardingTitle}</h1>
-          <p className="mt-1 text-xs text-[var(--haven-muted)]">{t.onboardingSubtitle}</p>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            {t.onboardingTitle}
+          </h1>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{t.onboardingSubtitle}</p>
         </div>
 
         <div className="mt-6 space-y-4">
           <div className="flex items-center justify-between gap-3">
-            <span className="text-sm font-medium">{t.languageLabel}</span>
+            <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+              {t.languageLabel}
+            </span>
             <TabPillGlide
               layoutId="onboarding-lang-pill"
-              size="sm"
+              size="md"
               activeId={settings.language === "en" ? "en" : "de"}
               onChange={(code) => void onChange({ ...settings, language: code })}
               reducedMotion={settings.reduced_motion}
@@ -44,10 +48,12 @@ export function OnboardingModal({
           </div>
 
           <div className="flex items-center justify-between gap-3">
-            <span className="text-sm font-medium">{t.themeLabel}</span>
+            <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+              {t.themeLabel}
+            </span>
             <TabPillGlide
               layoutId="onboarding-theme-pill"
-              size="sm"
+              size="md"
               activeId={settings.theme}
               onChange={(mode) => void onChange({ ...settings, theme: mode })}
               reducedMotion={settings.reduced_motion}
@@ -59,7 +65,7 @@ export function OnboardingModal({
             />
           </div>
 
-          <div className="space-y-3 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/70 p-3.5">
+          <div className="glass-surface space-y-3 rounded-xl p-4">
             <ToggleSquash
               checked={settings.autostart_daemon}
               onChange={(v) => void onChange({ ...settings, autostart_daemon: v })}
@@ -81,7 +87,7 @@ export function OnboardingModal({
         <button
           type="button"
           onClick={() => void onComplete()}
-          className="mt-6 w-full rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] py-2.5 text-sm font-semibold text-[var(--haven-accent-ink)] transition cursor-pointer"
+          className="mt-6 h-10 w-full rounded-xl bg-sky-600 hover:bg-sky-500 text-sm font-semibold text-white shadow-xs transition cursor-pointer"
         >
           {t.getStarted}
         </button>

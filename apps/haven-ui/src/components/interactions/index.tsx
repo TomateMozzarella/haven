@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "motion/react";
-import { Check, Loader2, Search, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, Loader2, Search, X } from "lucide-react";
 
+export const EASE_CALM: [number, number, number, number] = [0.22, 1, 0.36, 1];
 const SPRING_SNAPPY = { type: "spring" as const, stiffness: 520, damping: 32, mass: 0.7 };
-const SPRING_GENTLE = { type: "spring" as const, stiffness: 320, damping: 28, mass: 0.8 };
+const TRANSITION_PILL = { duration: 0.25, ease: EASE_CALM };
+const TRANSITION_MENU = { duration: 0.16, ease: EASE_CALM };
 
 export function useReducedMotionPref(override?: boolean): boolean {
   const [sysReduced, setSysReduced] = useState(false);
@@ -45,8 +47,16 @@ export function ToggleSquash({
     >
       {hasText && (
         <span className="flex flex-col min-w-0">
-          {label && <span className="text-sm font-medium text-[var(--haven-text)] leading-snug">{label}</span>}
-          {description && <span className="text-xs text-[var(--haven-muted)] leading-snug mt-0.5">{description}</span>}
+          {label && (
+            <span className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-snug">
+              {label}
+            </span>
+          )}
+          {description && (
+            <span className="text-xs text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+              {description}
+            </span>
+          )}
         </span>
       )}
       <button
@@ -58,10 +68,10 @@ export function ToggleSquash({
         onPointerUp={() => setPressed(false)}
         onPointerLeave={() => setPressed(false)}
         onClick={() => !disabled && onChange(!checked)}
-        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--haven-accent)] ${
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 ${
           checked
-            ? "bg-[var(--haven-accent)] border-[var(--haven-accent-border)]"
-            : "bg-slate-600/45 border-[var(--haven-border)]"
+            ? "bg-sky-600 border-sky-600"
+            : "bg-slate-300/80 dark:bg-slate-600/50 border-slate-400/30 dark:border-white/10"
         } ${disabled ? "opacity-50 cursor-not-allowed" : ""}`}
       >
         <motion.span
@@ -148,12 +158,12 @@ export function HoldToConfirm({
       }}
       onKeyUp={() => stopHold(true)}
       animate={shook && !reduced ? { x: [0, -4, 4, -3, 2, 0] } : { x: 0 }}
-      transition={{ duration: 0.28 }}
-      className={`relative overflow-hidden inline-flex items-center justify-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-500/15 select-none cursor-pointer ${className}`}
+      transition={{ duration: 0.25, ease: EASE_CALM }}
+      className={`relative overflow-hidden inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-rose-600/35 bg-rose-600/10 px-4 text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-600/15 select-none cursor-pointer ${className}`}
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 bg-rose-500/30 transition-none"
+        className="pointer-events-none absolute inset-y-0 left-0 bg-rose-600/25 transition-none"
         style={{ width: `${progress * 100}%` }}
       />
       <span className="relative z-10">{holding ? holdingLabel : label}</span>
@@ -161,7 +171,7 @@ export function HoldToConfirm({
   );
 }
 
-/* 3. MAGNETIC BUTTON — subtle cursor-attracted primary CTA */
+/* 3. MAGNETIC BUTTON (kept exported for backwards compatibility) */
 export function MagneticButton({
   children,
   onClick,
@@ -178,36 +188,12 @@ export function MagneticButton({
   reducedMotion?: boolean;
 }) {
   const reduced = useReducedMotionPref(reducedMotion);
-  const ref = useRef<HTMLButtonElement>(null);
-  const mx = useMotionValue(0);
-  const my = useMotionValue(0);
-  const sx = useSpring(mx, { stiffness: 360, damping: 24 });
-  const sy = useSpring(my, { stiffness: 360, damping: 24 });
-
-  const handleMove = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (reduced || disabled || !ref.current) return;
-    const rect = ref.current.getBoundingClientRect();
-    const dx = e.clientX - (rect.left + rect.width / 2);
-    const dy = e.clientY - (rect.top + rect.height / 2);
-    mx.set(Math.max(-6, Math.min(6, dx * 0.16)));
-    my.set(Math.max(-4, Math.min(4, dy * 0.16)));
-  };
-
-  const reset = () => {
-    mx.set(0);
-    my.set(0);
-  };
-
   return (
     <motion.button
-      ref={ref}
       type={type}
       disabled={disabled}
       onClick={onClick}
-      onMouseMove={handleMove}
-      onMouseLeave={reset}
-      whileTap={reduced ? undefined : { scale: 0.97 }}
-      style={reduced ? undefined : { x: sx, y: sy }}
+      whileTap={reduced ? undefined : { scale: 0.98 }}
       className={className}
     >
       {children}
@@ -215,7 +201,7 @@ export function MagneticButton({
   );
 }
 
-/* 4. TAB PILL GLIDE — shared-layout gliding pill indicator */
+/* 4. TAB PILL GLIDE — Sky-Blue #0284c7 active pill with white text in both Light & Dark mode */
 export function TabPillGlide<T extends string>({
   items,
   activeId,
@@ -236,11 +222,14 @@ export function TabPillGlide<T extends string>({
   reducedMotion?: boolean;
 }) {
   const reduced = useReducedMotionPref(reducedMotion);
-  const padCls = size === "sm" ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm";
+  const containerHeight = size === "sm" ? "h-9" : "h-10";
+  const btnCls = size === "sm" ? "px-3 text-xs" : "px-3.5 text-sm";
   return (
     <div
       role="tablist"
-      className={`${fullWidth ? "flex w-full" : "inline-flex"} items-center gap-1 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-1 ${className}`}
+      className={`glass-surface ${containerHeight} ${
+        fullWidth ? "flex w-full" : "inline-flex"
+      } items-center gap-1 rounded-xl p-1 ${className}`}
     >
       {items.map((item) => {
         const active = item.id === activeId;
@@ -251,26 +240,30 @@ export function TabPillGlide<T extends string>({
             type="button"
             aria-selected={active}
             onClick={() => onChange(item.id)}
-            className={`relative inline-flex ${fullWidth ? "flex-1 justify-center" : ""} items-center gap-1.5 rounded-lg ${padCls} font-medium transition-colors cursor-pointer ${
+            className={`relative inline-flex h-full ${
+              fullWidth ? "flex-1 justify-center" : ""
+            } items-center gap-1.5 rounded-lg ${btnCls} font-medium transition-colors cursor-pointer ${
               active
-                ? "text-[var(--haven-accent)]"
-                : "text-[var(--haven-muted)] hover:text-[var(--haven-text)]"
+                ? "text-white"
+                : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
             }`}
           >
             {active && (
               <motion.span
                 layoutId={reduced ? undefined : layoutId}
-                transition={SPRING_SNAPPY}
-                className="absolute inset-0 rounded-lg bg-[var(--haven-accent-soft)] border border-[var(--haven-accent-border)]"
+                transition={TRANSITION_PILL}
+                className="absolute inset-0 rounded-lg bg-sky-600 shadow-xs"
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap">
               {item.icon}
               {item.label}
               {item.badge !== undefined && item.badge > 0 && (
-                <span className="ml-0.5 rounded-full bg-[var(--haven-accent-soft)] px-1.5 py-0.2 text-[10px] font-semibold text-[var(--haven-accent)]">
-                  {item.badge}
-                </span>
+                <BadgePop
+                  value={item.badge}
+                  active={active}
+                  reducedMotion={reducedMotion}
+                />
               )}
             </span>
           </button>
@@ -300,8 +293,8 @@ export function SkeletonHandoff({
           key="skeleton"
           initial={{ opacity: 0.7 }}
           animate={{ opacity: 1 }}
-          exit={reduced ? { opacity: 0 } : { opacity: 0 }}
-          transition={{ duration: 0.16 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16, ease: EASE_CALM }}
         >
           {skeleton}
         </motion.div>
@@ -310,7 +303,7 @@ export function SkeletonHandoff({
           key="content"
           initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.22, ease: "easeOut" }}
+          transition={{ duration: 0.25, ease: EASE_CALM }}
         >
           {children}
         </motion.div>
@@ -319,7 +312,154 @@ export function SkeletonHandoff({
   );
 }
 
-/* 6. BUTTON TO PROGRESS — morphs button -> live progress bar -> success checkmark */
+/* 6. CHECKMARK DRAW — calm SVG stroke draw on completion */
+export function CheckmarkDraw({
+  className = "h-4 w-4",
+  reducedMotion,
+}: {
+  className?: string;
+  reducedMotion?: boolean;
+}) {
+  const reduced = useReducedMotionPref(reducedMotion);
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <motion.path
+        d="M5 13l4 4L19 7"
+        initial={reduced ? { pathLength: 1 } : { pathLength: 0 }}
+        animate={{ pathLength: 1 }}
+        transition={{ duration: 0.25, ease: EASE_CALM }}
+      />
+    </svg>
+  );
+}
+
+/* 7. BADGE POP — gentle pop when a counter badge updates */
+export function BadgePop({
+  value,
+  active = false,
+  reducedMotion,
+}: {
+  value: number;
+  active?: boolean;
+  reducedMotion?: boolean;
+}) {
+  const reduced = useReducedMotionPref(reducedMotion);
+  return (
+    <motion.span
+      key={value}
+      initial={reduced ? false : { scale: 0.78, opacity: 0.6 }}
+      animate={{ scale: 1, opacity: 1 }}
+      transition={{ duration: 0.22, ease: EASE_CALM }}
+      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+        active
+          ? "bg-white/20 text-white"
+          : "bg-sky-600/12 text-sky-600 dark:bg-sky-400/15 dark:text-sky-400"
+      }`}
+    >
+      {value}
+    </motion.span>
+  );
+}
+
+/* 8. NUMBER ODOMETER — calm vertical transition when KPI numbers change */
+export function NumberOdometer({
+  value,
+  className = "",
+  reducedMotion,
+}: {
+  value: string;
+  className?: string;
+  reducedMotion?: boolean;
+}) {
+  const reduced = useReducedMotionPref(reducedMotion);
+  return (
+    <span className={`inline-block overflow-hidden align-bottom ${className}`}>
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.span
+          key={value}
+          initial={reduced ? false : { y: 10, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          exit={reduced ? { opacity: 0 } : { y: -10, opacity: 0 }}
+          transition={{ duration: 0.25, ease: EASE_CALM }}
+          className="inline-block tabular-nums"
+        >
+          {value}
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+}
+
+/* 9. TOAST STACK — stacked calm frosted glass notifications */
+export interface ToastItem {
+  id: string;
+  kind: "ok" | "warn" | "err";
+  text: string;
+}
+
+export function ToastStack({
+  toasts,
+  onDismiss,
+  reducedMotion,
+}: {
+  toasts: ToastItem[];
+  onDismiss: (id: string) => void;
+  reducedMotion?: boolean;
+}) {
+  const reduced = useReducedMotionPref(reducedMotion);
+  return (
+    <div
+      aria-live="polite"
+      className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2 max-w-sm"
+    >
+      <AnimatePresence initial={false}>
+        {toasts.map((toast) => (
+          <motion.div
+            key={toast.id}
+            layout={!reduced}
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 14, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, x: 24, scale: 0.96 }}
+            transition={{ duration: 0.22, ease: EASE_CALM }}
+            className={`glass-card pointer-events-auto flex items-center gap-2.5 rounded-xl px-4 py-2.5 text-sm shadow-lg ${
+              toast.kind === "err"
+                ? "border-rose-600/35 text-rose-600 dark:text-rose-400"
+                : toast.kind === "warn"
+                  ? "border-amber-600/35 text-amber-600 dark:text-amber-400"
+                  : "border-emerald-600/30 text-emerald-700 dark:text-emerald-400"
+            }`}
+          >
+            {toast.kind === "ok" && (
+              <CheckmarkDraw className="h-4 w-4 shrink-0" reducedMotion={reducedMotion} />
+            )}
+            {toast.kind === "warn" && <AlertTriangle className="h-4 w-4 shrink-0" />}
+            {toast.kind === "err" && <AlertCircle className="h-4 w-4 shrink-0" />}
+            <span className="text-slate-900 dark:text-slate-100 leading-snug">{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => onDismiss(toast.id)}
+              aria-label="Dismiss"
+              className="ml-1 rounded-md p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </motion.div>
+        ))}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/* 10. BUTTON TO PROGRESS — morphs button -> live progress bar -> emerald checkmark draw */
 export type ProgressButtonState = "idle" | "running" | "done";
 
 export function ButtonToProgress({
@@ -350,22 +490,22 @@ export function ButtonToProgress({
       layout={!reduced}
       disabled={state === "running"}
       onClick={onClick}
-      transition={SPRING_GENTLE}
-      className={`relative overflow-hidden inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+      transition={{ duration: 0.25, ease: EASE_CALM }}
+      className={`relative overflow-hidden inline-flex h-10 items-center justify-center gap-2 rounded-xl px-4 text-sm font-medium transition-colors cursor-pointer ${
         state === "done"
-          ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)] border border-[var(--haven-accent-border)]"
+          ? "bg-emerald-600/12 text-emerald-600 dark:text-emerald-400 border border-emerald-600/30"
           : state === "running"
-          ? "bg-[var(--haven-surface-elevated)] text-[var(--haven-text)] border border-[var(--haven-accent-border)] min-w-[140px]"
-          : "bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] text-[var(--haven-accent-ink)] border border-transparent"
+            ? "glass-surface text-slate-900 dark:text-slate-100 border-sky-600/35 min-w-[148px]"
+            : "bg-sky-600 hover:bg-sky-500 text-white border border-transparent shadow-xs"
       } ${className}`}
     >
       {state === "running" && (
         <motion.span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 bg-[var(--haven-accent-soft)]"
+          className="pointer-events-none absolute inset-y-0 left-0 bg-sky-600/18 dark:bg-sky-400/20"
           initial={{ width: "0%" }}
           animate={{ width: `${Math.max(8, Math.min(100, progress))}%` }}
-          transition={{ duration: 0.25 }}
+          transition={{ duration: 0.25, ease: EASE_CALM }}
         />
       )}
       <span className="relative z-10 inline-flex items-center gap-1.5">
@@ -377,13 +517,13 @@ export function ButtonToProgress({
         )}
         {state === "running" && (
           <>
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--haven-accent)]" />
+            <Loader2 className="h-4 w-4 animate-spin text-sky-600 dark:text-sky-400" />
             {runningLabel ?? `${Math.round(progress)}%`}
           </>
         )}
         {state === "done" && (
           <>
-            <Check className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+            <CheckmarkDraw className="h-4 w-4" reducedMotion={reducedMotion} />
             {doneLabel}
           </>
         )}
@@ -392,7 +532,7 @@ export function ButtonToProgress({
   );
 }
 
-/* 7. ORIGIN-AWARE MENU — opens directly from trigger click coordinates */
+/* 11. ORIGIN-AWARE MENU — opens directly from trigger click coordinates (160ms ease) */
 export function OriginAwareMenu({
   trigger,
   items,
@@ -445,12 +585,12 @@ export function OriginAwareMenu({
         {open && (
           <motion.div
             role="menu"
-            initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.86, y: -4 }}
+            initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.92, y: -4 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.9, y: -4 }}
-            transition={{ duration: 0.16, ease: "easeOut" }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: -4 }}
+            transition={TRANSITION_MENU}
             style={{ transformOrigin: origin }}
-            className="absolute right-0 z-40 mt-1.5 min-w-[190px] rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface-elevated)] p-1.5 shadow-xl shadow-black/40"
+            className="glass-surface absolute right-0 z-40 mt-1.5 min-w-[200px] rounded-xl p-1.5 shadow-xl shadow-slate-950/15 dark:shadow-black/40"
           >
             {items.map((item, idx) => (
               <button
@@ -461,10 +601,10 @@ export function OriginAwareMenu({
                   setOpen(false);
                   item.onClick();
                 }}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors cursor-pointer ${
                   item.danger
-                    ? "text-rose-400 hover:bg-rose-500/15"
-                    : "text-[var(--haven-text)] hover:bg-white/5"
+                    ? "text-rose-600 dark:text-rose-400 hover:bg-rose-600/10"
+                    : "text-slate-900 dark:text-slate-100 hover:bg-slate-900/5 dark:hover:bg-white/6"
                 }`}
               >
                 {item.icon}
@@ -478,7 +618,7 @@ export function OriginAwareMenu({
   );
 }
 
-/* 8. SEARCH EXPAND — compact icon button gliding open into a focused search bar */
+/* 12. SEARCH EXPAND — uniform h-10 rounded-xl glass search field */
 export function SearchExpand({
   value,
   onChange,
@@ -499,9 +639,11 @@ export function SearchExpand({
   return (
     <motion.div
       layout={!reduced}
-      transition={SPRING_SNAPPY}
-      className={`inline-flex items-center overflow-hidden rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)] transition-colors ${
-        isOpen ? "w-64 px-2.5 py-1.5 border-[var(--haven-accent-border)]" : "w-9 h-9 justify-center hover:border-[var(--haven-accent-border)]"
+      transition={{ duration: 0.25, ease: EASE_CALM }}
+      className={`glass-surface inline-flex h-10 items-center overflow-hidden rounded-xl transition-colors ${
+        isOpen
+          ? "w-64 px-3 border-sky-600/45"
+          : "w-10 justify-center hover:border-sky-600/40"
       }`}
     >
       <button
@@ -511,7 +653,7 @@ export function SearchExpand({
           setExpanded(true);
           setTimeout(() => inputRef.current?.focus(), 60);
         }}
-        className="text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer shrink-0"
+        className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer shrink-0"
       >
         <Search className="h-4 w-4" />
       </button>
@@ -525,7 +667,7 @@ export function SearchExpand({
             if (!value) setExpanded(false);
           }}
           placeholder={placeholder}
-          className="ml-2 w-full bg-transparent text-xs text-[var(--haven-text)] placeholder:text-[var(--haven-muted)] focus:outline-none"
+          className="ml-2.5 w-full bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none"
         />
       )}
       {value && (
@@ -536,16 +678,16 @@ export function SearchExpand({
             onChange("");
             setExpanded(false);
           }}
-          className="ml-1 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+          className="ml-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-4 w-4" />
         </button>
       )}
     </motion.div>
   );
 }
 
-/* 9. VELOCITY TILT — subtle pointer-velocity 3D card tilt */
+/* 13. VELOCITY TILT — subtle pointer-velocity 3D card tilt */
 export function VelocityTilt({
   children,
   className = "",
@@ -567,8 +709,8 @@ export function VelocityTilt({
     const rect = ref.current.getBoundingClientRect();
     const px = (e.clientX - rect.left) / rect.width - 0.5;
     const py = (e.clientY - rect.top) / rect.height - 0.5;
-    rx.set(-py * 5.5);
-    ry.set(px * 5.5);
+    rx.set(-py * 4.5);
+    ry.set(px * 4.5);
   };
 
   const onLeave = () => {

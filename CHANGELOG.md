@@ -5,6 +5,16 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-27
+
+### Added
+- **Calm Frosted Liquid Glass Design System (Windows 11)**: Adopted the unified Sky-Blue (`#0284c7`) & Matt-Anthracite Light/Dark design tokens, Slate typography (`Segoe UI Variable`), `.glass-sidebar` / `.glass-card` / `.glass-surface` surfaces, Emerald/Amber/Rose status colors, uniform `h-10` / `text-sm` / `rounded-xl` control proportions, hidden main-canvas scrollbars, and `6px` thin scrollbars on dense lists/logs.
+- **Native Windows 11 DWM Titlebar & Anti-Flash Startup**: Starts the Tauri window hidden (`"visible": false`), applies exact `DWMWA_CAPTION_COLOR` (`#eef3f9` / `#10151e`) and `DWMWA_USE_IMMERSIVE_DARK_MODE` via Win32 DWM API before calling `window.show()` so the titlebar never flashes white on launch.
+- **Calm Micro-Animations (`cubic-bezier(0.22, 1, 0.36, 1)`)**: Added **Dark Mode Wipe** (View Transitions API), **Toast Stack**, **Checkmark Draw**, **Badge Pop**, and **Number Odometer** on dashboard KPIs — all respecting `prefers-reduced-motion` and the in-app Reduced Motion setting.
+
+### Changed
+- **Consistent Sky-Blue Active Pills**: Active sidebar items and `TabPillGlide` controls now consistently use Sky Blue (`#0284c7`) with crisp white text in both Light and Dark Mode (250 ms glide easing; 160 ms pop menus).
+
 ## [0.3.1] - 2026-12-27
 
 ### Added

@@ -15,7 +15,7 @@ import type { BackupJob, CipherSuite, PostBackupAction, Schedule, StorageTarget 
 import { havenApi } from "../lib/ipc";
 import { pickDirectory, pickFile } from "../lib/picker";
 import type { Dict } from "../lib/i18n";
-import { TabPillGlide, ToggleSquash } from "./interactions";
+import { CheckmarkDraw, TabPillGlide, ToggleSquash } from "./interactions";
 
 type WizardStep = 1 | 2 | 3;
 
@@ -608,34 +608,34 @@ export function JobEditorModal({
   ];
 
   const inputCls =
-    "w-full rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-sm text-[var(--haven-text)] placeholder:text-[var(--haven-muted)] focus:border-[var(--haven-accent)] focus:outline-none";
+    "glass-surface h-10 w-full rounded-xl px-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20 transition";
 
   return (
     <dialog ref={dialogRef} aria-labelledby="job-editor-title" onClose={onClose}>
       <form
         onSubmit={handleSubmit}
-        className="flex flex-col rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] shadow-2xl overflow-hidden w-[min(94vw,760px)] h-[min(86vh,660px)]"
+        className="glass-card flex flex-col rounded-2xl shadow-2xl overflow-hidden w-[min(94vw,760px)] h-[min(86vh,660px)]"
       >
         {/* Fixed Header */}
         <div className="shrink-0 flex items-center justify-between border-b border-[var(--haven-border)] px-6 py-4">
           <div>
-            <h1 id="job-editor-title" className="text-base font-semibold text-[var(--haven-text)]">
+            <h1 id="job-editor-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
               {isEditing ? t.editorEditTitle : t.editorNewTitle}
             </h1>
-            <p className="text-xs text-[var(--haven-muted)] mt-0.5">{t.editorSubtitle}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{t.editorSubtitle}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={t.close}
-            className="rounded-lg p-1.5 text-[var(--haven-muted)] hover:bg-white/5 hover:text-[var(--haven-text)] cursor-pointer"
+            className="rounded-xl p-2 text-slate-500 dark:text-slate-400 hover:bg-slate-900/5 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Fixed 3-Step Indicator Bar (Synvero-style sequential wizard) */}
-        <div className="shrink-0 border-b border-[var(--haven-border)] bg-[var(--haven-bg)]/40 px-6 py-3">
+        {/* Fixed 3-Step Indicator Bar */}
+        <div className="shrink-0 border-b border-[var(--haven-border)] bg-[var(--haven-bg)]/45 px-6 py-3">
           <div className="grid grid-cols-3 gap-2">
             {steps.map((s) => {
               const active = step === s.id;
@@ -647,28 +647,32 @@ export function JobEditorModal({
                   type="button"
                   disabled={!clickable}
                   onClick={() => clickable && setStep(s.id)}
-                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors ${
+                  className={`flex h-10 items-center gap-2.5 rounded-xl border px-3 text-left transition-colors ${
                     active
-                      ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
+                      ? "border-sky-600 bg-sky-600 text-white shadow-xs"
                       : completed
-                        ? "border-[var(--haven-border)] bg-[var(--haven-surface)] text-[var(--haven-text)] hover:bg-white/5 cursor-pointer"
+                        ? "glass-surface text-slate-900 dark:text-slate-100 hover:border-sky-600/40 cursor-pointer"
                         : clickable
-                          ? "border-[var(--haven-border)] bg-transparent text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
-                          : "border-transparent bg-transparent text-[var(--haven-muted)]/60 cursor-not-allowed"
+                          ? "border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                          : "border-transparent text-slate-400 dark:text-slate-500 cursor-not-allowed"
                   }`}
                 >
                   <span
                     className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
                       active
-                        ? "bg-[var(--haven-accent)] text-[#090d14]"
+                        ? "bg-white/20 text-white"
                         : completed
-                          ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
-                          : "border border-[var(--haven-border)] text-[var(--haven-muted)]"
+                          ? "bg-emerald-600/15 text-emerald-600 dark:text-emerald-400"
+                          : "border border-[var(--haven-border)] text-slate-500 dark:text-slate-400"
                     }`}
                   >
-                    {completed ? <Check className="h-3 w-3" /> : s.id}
+                    {completed ? (
+                      <CheckmarkDraw className="h-3 w-3" reducedMotion={reducedMotion} />
+                    ) : (
+                      s.id
+                    )}
                   </span>
-                  <span className="truncate text-xs font-medium">{s.label}</span>
+                  <span className="truncate text-sm font-medium">{s.label}</span>
                 </button>
               );
             })}
@@ -1477,21 +1481,21 @@ export function JobEditorModal({
         </div>
 
         {/* Fixed Footer */}
-        <div className="shrink-0 flex items-center justify-between gap-3 border-t border-[var(--haven-border)] bg-[var(--haven-bg)]/40 px-6 py-4">
+        <div className="shrink-0 flex items-center justify-between gap-3 border-t border-[var(--haven-border)] bg-[var(--haven-bg)]/45 px-6 py-4">
           {step > 1 ? (
             <button
               type="button"
               onClick={goBack}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface)] px-4 py-2 text-xs font-medium text-[var(--haven-text)] hover:bg-white/5 cursor-pointer"
+              className="glass-surface inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
+              <ChevronLeft className="h-4 w-4" />
               {t.wizardBack}
             </button>
           ) : (
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-[var(--haven-border)] px-4 py-2 text-xs font-medium text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+              className="glass-surface h-10 rounded-xl px-4 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer"
             >
               {t.cancel}
             </button>
@@ -1502,16 +1506,16 @@ export function JobEditorModal({
               type="button"
               disabled={step === 1 && !canProceedFromStep1}
               onClick={goNext}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--haven-accent)] px-5 py-2 text-xs font-semibold text-[#090d14] hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 px-5 text-sm font-medium text-white shadow-xs transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               {t.wizardNext}
-              <ChevronRight className="h-3.5 w-3.5" />
+              <ChevronRight className="h-4 w-4" />
             </button>
           ) : (
             <button
               type="submit"
               disabled={saving || !canProceedFromStep1}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--haven-accent)] px-5 py-2 text-xs font-semibold text-[#090d14] hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 px-5 text-sm font-medium text-white shadow-xs transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               {saving ? t.saving : t.saveJob}
             </button>

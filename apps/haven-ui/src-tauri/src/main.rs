@@ -2,7 +2,57 @@
 
 use haven_ipc::{send_request, subscribe_events, IpcRequest, IpcResponse};
 use std::process::Command;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
+
+/// Apply exact Windows 11 DWM Caption Color & Immersive Dark Mode so the native titlebar
+/// seamlessly matches Haven's Light (#eef3f9) or Dark (#10151e) canvas.
+fn apply_window_theme(window: &tauri::WebviewWindow, dark: bool) {
+    let _ = window.set_theme(Some(if dark {
+        tauri::Theme::Dark
+    } else {
+        tauri::Theme::Light
+    }));
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        };
+        if let Ok(hwnd) = window.hwnd() {
+            let dark_flag: i32 = if dark { 1 } else { 0 };
+            // COLORREF is 0x00BBGGRR:
+            // Light #eef3f9 -> 0x00F9F3EE
+            // Dark  #10151e -> 0x001E1510
+            let caption_color: u32 = if dark { 0x001E_1510 } else { 0x00F9_F3EE };
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd.0 as _,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                    (&dark_flag as *const i32).cast::<c_void>(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd.0 as _,
+                    DWMWA_CAPTION_COLOR as u32,
+                    (&caption_color as *const u32).cast::<c_void>(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
+    apply_window_theme(&window, dark);
+}
+
+#[tauri::command]
+fn show_main_window(window: tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_focus();
+}
 
 /// Forward any IPC request from the React frontend to the standalone `havend` background daemon.
 #[tauri::command]
@@ -27,8 +77,13 @@ async fn ensure_daemon() -> Result<bool, String> {
         .filter(|p| p.exists())
         .unwrap_or_else(|| std::path::PathBuf::from(daemon_bin));
 
-    Command::new(candidate)
-        .spawn()
+    let mut cmd = Command::new(candidate);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.spawn()
         .map_err(|e| format!("Failed to start havend: {e}"))?;
 
     for _ in 0..20 {
@@ -45,6 +100,17 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // Safety fallback: ensure window becomes visible even if frontend init stalls
+            if let Some(win) = app.get_webview_window("main") {
+                let fallback_win = win.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+                    if !fallback_win.is_visible().unwrap_or(true) {
+                        let _ = fallback_win.show();
+                    }
+                });
+            }
+
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -58,7 +124,12 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![daemon_request, ensure_daemon])
+        .invoke_handler(tauri::generate_handler![
+            daemon_request,
+            ensure_daemon,
+            set_window_theme,
+            show_main_window
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Haven UI");
 }

@@ -124,6 +124,18 @@ export const havenApi = {
   checkUpdates: () => rawInvoke<UpdateInfo>("check_updates"),
   installUpdate: () => rawInvoke<{ message: string; started: boolean }>("install_update"),
   exportDiagnostics: () => rawInvoke<Record<string, unknown>>("export_diagnostics"),
+  setWindowTheme: async (dark: boolean) => {
+    if (isTauriRuntime()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("set_window_theme", { dark });
+    }
+  },
+  showMainWindow: async () => {
+    if (isTauriRuntime()) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_main_window");
+    }
+  },
   openExternal: async (url: string) => {
     if (isTauriRuntime()) {
       const { openUrl } = await import("@tauri-apps/plugin-opener");
@@ -305,7 +317,7 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
   switch (method) {
     case "daemon_status":
       return {
-        version: "0.3.1",
+        version: "0.3.2",
         platform: "windows-x86_64 (Preview)",
         uptime_seconds: 14820,
         memory_bytes: 11_400_000,
@@ -444,7 +456,7 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
     case "list_logs":
       return [
         { id: 3, timestamp: new Date(Date.now() - 3600_000 * 4).toISOString(), level: "info", job_id: "job-docs-nas", message: "Backup completed: 14,820 files (184 new chunks packed & encrypted)" },
-        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.3.1 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
+        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.3.2 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
         { id: 1, timestamp: new Date(Date.now() - 86400_000).toISOString(), level: "info", job_id: "job-photos-usb", message: "USB volume 'HAVEN_USB' detected — auto-backup started" },
       ] as T;
     case "get_settings":
@@ -461,14 +473,14 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
       return { imported_jobs: mockJobs.length } as T;
     case "check_updates":
       return {
-        current_version: "0.3.1",
-        latest_version: "0.3.1",
+        current_version: "0.3.2",
+        latest_version: "0.3.2",
         update_available: false,
         release_url: "https://github.com/TomateMozzarella/haven/releases",
         release_notes: "You are running the latest version of Haven.",
       } as T;
     case "export_diagnostics":
-      return { generated_at: new Date().toISOString(), version: "0.3.1", mode: "preview" } as T;
+      return { generated_at: new Date().toISOString(), version: "0.3.2", mode: "preview" } as T;
     default:
       return null as T;
   }
