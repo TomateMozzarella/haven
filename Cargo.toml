@@ -12,13 +12,11 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-rust-version = "1.80"
 authors = ["TomateMozzarella"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/TomateMozzarella/haven"
-homepage = "https://github.com/TomateMozzarella/haven"
 
 [workspace.dependencies]
 anyhow = "1.0"

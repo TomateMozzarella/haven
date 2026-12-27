@@ -55,7 +55,22 @@ export function targetLabel(kind: string): string {
       return "SFTP / SSH";
     case "s3":
       return "S3 Cloud";
+    case "web_dav":
+      return "WebDAV";
     default:
       return kind;
+  }
+}
+
+export function backupModeLabel(mode?: string): string {
+  switch (mode) {
+    case "full":
+      return "Full";
+    case "incremental":
+      return "Incremental";
+    case "differential":
+      return "Differential";
+    default:
+      return "Incremental-Forever";
   }
 }

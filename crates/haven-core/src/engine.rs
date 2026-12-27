@@ -383,12 +383,14 @@ pub async fn run_backup(
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "haven-host".into());
 
-    let snapshot = Snapshot {
+    let mut snapshot = Snapshot {
         id: Uuid::new_v4().to_string(),
         job_id: job.id.clone(),
         job_name: job.name.clone(),
         hostname,
         created_at: Utc::now(),
+        backup_mode: job.backup_mode,
+        replicated: false,
         total_files: entries.iter().filter(|e| !e.is_dir).count() as u64,
         total_bytes,
         stored_bytes: bytes_stored,
@@ -407,8 +409,52 @@ pub async fn run_backup(
         manifest_comp
     };
     backend
-        .put(&snapshot_storage_key(&snapshot.id), manifest_payload)
+        .put(&snapshot_storage_key(&snapshot.id), manifest_payload.clone())
         .await?;
+
+    // Optional 3-2-1 Replication: mirror repo header, referenced chunks, and snapshot manifest to secondary target
+    if let Some(ref replica_target) = job.replication_target {
+        match create_backend(replica_target) {
+            Ok(replica) => {
+                if backend.exists(REPO_HEADER_KEY).await.unwrap_or(false)
+                    && !replica.exists(REPO_HEADER_KEY).await.unwrap_or(false)
+                {
+                    if let Ok(hdr) = backend.get(REPO_HEADER_KEY).await {
+                        let _ = replica.put(REPO_HEADER_KEY, hdr).await;
+                    }
+                }
+                let mut replicated_ok = true;
+                let mut unique_hashes: HashSet<&str> = HashSet::new();
+                for f in &snapshot.files {
+                    for h in &f.chunks {
+                        unique_hashes.insert(h.as_str());
+                    }
+                }
+                for h in unique_hashes {
+                    let key = chunk_storage_key(h);
+                    if !replica.exists(&key).await.unwrap_or(false) {
+                        match backend.get(&key).await {
+                            Ok(blob) => {
+                                if replica.put(&key, blob).await.is_err() {
+                                    replicated_ok = false;
+                                }
+                            }
+                            Err(_) => replicated_ok = false,
+                        }
+                    }
+                }
+                if replica
+                    .put(&snapshot_storage_key(&snapshot.id), manifest_payload)
+                    .await
+                    .is_err()
+                {
+                    replicated_ok = false;
+                }
+                snapshot.replicated = replicated_ok;
+            }
+            Err(e) => warn!(job = %job.name, error = %e, "3-2-1 replication backend init failed"),
+        }
+    }
 
     if let Some(ref post) = job.hooks.post_backup_cmd {
         if !post.trim().is_empty() {

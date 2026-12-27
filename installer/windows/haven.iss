@@ -3,13 +3,12 @@
 
 #define MyAppName "Haven"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.2.0"
 #endif
 #define MyAppPublisher "TomateMozzarella"
 #define MyAppURL "https://github.com/TomateMozzarella/haven"
 #define MyAppExeName "haven-ui.exe"
 #define MyDaemonExeName "havend.exe"
-#define MyTrayExeName "haven-tray.exe"
 
 [Setup]
 AppId={{7E8B4D29-4A61-4F3C-9C84-HAVEN0000001}
@@ -60,7 +59,6 @@ Name: "desktopicon"; Description: "{cm:TaskDesktop}"; GroupDescription: "Verknü
 
 [Files]
 Source: "..\..\target\release\havend.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\target\release\haven-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\release\haven.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\apps\haven-ui\src-tauri\target\release\haven-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\haven.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -71,11 +69,11 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "HavenDaemon"; ValueData: """{app}\{#MyDaemonExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "HavenTray"; ValueData: """{app}\{#MyTrayExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+; Remove legacy separate tray Run entry from v0.1.0 if upgrading
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "HavenTray"; Flags: deletevalue
 
 [Run]
 Filename: "{app}\{#MyDaemonExeName}"; Flags: nowait runhidden skipifsilent
-Filename: "{app}\{#MyTrayExeName}"; Flags: nowait skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]

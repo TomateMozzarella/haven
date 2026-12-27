@@ -3,6 +3,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// Backup strategy mode:
+/// - `IncrementalForever`: FastCDC global deduplication (every snapshot acts like a full backup).
+/// - `Full`: Always writes a complete baseline snapshot.
+/// - `Incremental`: Records changes since the immediately preceding snapshot.
+/// - `Differential`: Records changes since the last Full baseline snapshot.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupMode {
+    #[default]
+    IncrementalForever,
+    Full,
+    Incremental,
+    Differential,
+}
+
 /// Cipher suite for zero-knowledge end-to-end encryption.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -12,7 +27,7 @@ pub enum CipherSuite {
     XChaCha20Poly1305,
 }
 
-/// Supported v1 storage targets: Local/USB, SMB/NAS, SFTP, S3-compatible.
+/// Supported storage targets: Local/USB, SMB/NAS, SFTP, S3-compatible, and WebDAV.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StorageTarget {
@@ -55,6 +70,13 @@ pub enum StorageTarget {
         secret_access_key: String,
         #[serde(default)]
         force_path_style: bool,
+    },
+    WebDav {
+        url: String,
+        #[serde(default)]
+        username: Option<String>,
+        #[serde(default)]
+        password: Option<String>,
     },
 }
 
@@ -175,6 +197,12 @@ pub struct BackupJob {
     pub enabled: bool,
     pub sources: Vec<String>,
     pub target: StorageTarget,
+    /// Backup strategy: IncrementalForever (default), Full, Incremental, or Differential.
+    #[serde(default)]
+    pub backup_mode: BackupMode,
+    /// Optional 3-2-1 secondary replication target (e.g., NAS -> S3/WebDAV offsite mirror).
+    #[serde(default)]
+    pub replication_target: Option<StorageTarget>,
     pub encryption_enabled: bool,
     pub cipher: CipherSuite,
     /// Passphrase stored locally (protected in OS keyring / local config).
@@ -212,6 +240,8 @@ impl BackupJob {
             enabled: true,
             sources,
             target,
+            backup_mode: BackupMode::IncrementalForever,
+            replication_target: None,
             encryption_enabled: true,
             cipher: CipherSuite::Aes256Gcm,
             passphrase: None,
@@ -268,6 +298,10 @@ pub struct Snapshot {
     pub job_name: String,
     pub hostname: String,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub backup_mode: BackupMode,
+    #[serde(default)]
+    pub replicated: bool,
     pub total_files: u64,
     pub total_bytes: u64,
     pub stored_bytes: u64,
@@ -286,6 +320,10 @@ pub struct SnapshotSummary {
     pub job_name: String,
     pub hostname: String,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub backup_mode: BackupMode,
+    #[serde(default)]
+    pub replicated: bool,
     pub total_files: u64,
     pub total_bytes: u64,
     pub stored_bytes: u64,
@@ -302,6 +340,8 @@ impl From<&Snapshot> for SnapshotSummary {
             job_name: s.job_name.clone(),
             hostname: s.hostname.clone(),
             created_at: s.created_at,
+            backup_mode: s.backup_mode,
+            replicated: s.replicated,
             total_files: s.total_files,
             total_bytes: s.total_bytes,
             stored_bytes: s.stored_bytes,
@@ -419,14 +459,23 @@ pub struct DashboardStats {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub autostart_daemon: bool,
+    #[serde(default = "default_true")]
     pub autostart_tray: bool,
     pub theme: String,
     pub language: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
     pub reduced_motion: bool,
     pub check_updates_automatically: bool,
     pub notify_on_success: bool,
     pub notify_on_failure: bool,
     pub notify_on_update: bool,
+    #[serde(default)]
+    pub webhook_url: Option<String>,
+    #[serde(default)]
+    pub ntfy_url: Option<String>,
+    #[serde(default)]
+    pub ntfy_topic: Option<String>,
     pub default_bandwidth_limit_kib_s: u64,
     pub log_retention_days: u32,
 }
@@ -436,13 +485,17 @@ impl Default for AppSettings {
         Self {
             autostart_daemon: true,
             autostart_tray: true,
-            theme: "dark".into(),
+            theme: "system".into(),
             language: "de".into(),
+            onboarding_completed: false,
             reduced_motion: false,
             check_updates_automatically: true,
             notify_on_success: true,
             notify_on_failure: true,
             notify_on_update: true,
+            webhook_url: None,
+            ntfy_url: Some("https://ntfy.sh".into()),
+            ntfy_topic: None,
             default_bandwidth_limit_kib_s: 0,
             log_retention_days: 30,
         }

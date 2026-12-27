@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { motion } from "motion/react";
 import {
   Activity,
   Archive,
@@ -12,6 +13,7 @@ import {
   HelpCircle,
   LayoutDashboard,
   Lock,
+  Monitor,
   Moon,
   MoreHorizontal,
   Pause,
@@ -26,6 +28,7 @@ import {
   Sun,
   Trash2,
   Upload,
+  Wand2,
 } from "lucide-react";
 import type {
   AppSettings,
@@ -41,6 +44,7 @@ import type {
 } from "./types";
 import { havenApi, isTauriRuntime } from "./lib/ipc";
 import {
+  backupModeLabel,
   formatBytes,
   formatDateTime,
   formatDuration,
@@ -57,13 +61,13 @@ import {
   type ProgressButtonState,
   SearchExpand,
   SkeletonHandoff,
-  TabPillGlide,
   ToggleSquash,
   VelocityTilt,
 } from "./components/interactions";
 import { JobEditorModal } from "./components/JobEditorModal";
 import { RestoreModal } from "./components/RestoreModal";
 import { HelpAboutModal } from "./components/HelpAboutModal";
+import { OnboardingModal } from "./components/OnboardingModal";
 
 type NavTab = "overview" | "jobs" | "snapshots" | "stats" | "logs" | "settings";
 
@@ -87,6 +91,7 @@ export function App() {
   const [editingJob, setEditingJob] = useState<BackupJob | null>(null);
   const [deleteTargetJobId, setDeleteTargetJobId] = useState<string | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [forceOnboarding, setForceOnboarding] = useState(false);
 
   const [selectedSnap, setSelectedSnap] = useState<SnapshotSummary | null>(null);
   const [inspectedSnap, setInspectedSnap] = useState<Snapshot | null>(null);
@@ -141,16 +146,19 @@ export function App() {
     return () => clearInterval(timer);
   }, [refreshAll]);
 
+  // Apply System / Dark / Light theme cleanly (Synvero pattern)
   useEffect(() => {
     const root = document.documentElement;
     root.lang = lang;
-    if (settings?.theme === "light") {
-      root.classList.remove("dark");
-      root.classList.add("light");
-    } else {
-      root.classList.remove("light");
-      root.classList.add("dark");
-    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const mode = settings?.theme ?? "system";
+      const isDark = mode === "dark" || (mode === "system" && mq.matches);
+      root.classList.toggle("dark", isDark);
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
   }, [settings?.theme, lang]);
 
   useEffect(() => {
@@ -270,15 +278,18 @@ export function App() {
     notify(`${res.restored_files} ${t.files} → ${destination}`);
   };
 
-  const handleUpdateSetting = async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
-    if (!settings) return;
-    const next = { ...settings, [key]: value };
+  const handleSaveSettings = async (next: AppSettings) => {
     setSettings(next);
     try {
       await havenApi.saveSettings(next);
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), "err");
     }
+  };
+
+  const handleUpdateSetting = async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
+    if (!settings) return;
+    await handleSaveSettings({ ...settings, [key]: value });
   };
 
   const handleCheckUpdates = async () => {
@@ -288,9 +299,7 @@ export function App() {
       setUpdateInfo(info);
       setUpdateBtnState("done");
       notify(
-        info.update_available
-          ? `v${info.latest_version}`
-          : `Haven v${info.current_version} — up to date`
+        info.update_available ? `v${info.latest_version}` : `Haven v${info.current_version} — up to date`
       );
       setTimeout(() => setUpdateBtnState("idle"), 2400);
     } catch (e) {
@@ -399,93 +408,143 @@ export function App() {
     [inspectedSnap, fileQuery]
   );
 
+  const navItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: "overview", label: t.navOverview, icon: <LayoutDashboard className="h-4 w-4" /> },
+    { id: "jobs", label: t.navJobs, icon: <HardDrive className="h-4 w-4" />, badge: jobs.length },
+    { id: "snapshots", label: t.navSnapshots, icon: <Archive className="h-4 w-4" /> },
+    { id: "stats", label: t.navStats, icon: <BarChart3 className="h-4 w-4" /> },
+    { id: "logs", label: t.navLogs, icon: <FileText className="h-4 w-4" /> },
+    { id: "settings", label: t.navSettings, icon: <SettingsIcon className="h-4 w-4" /> },
+  ];
+
   const activeProgressList = Object.values(progressByJob);
+  const currentTitle = navItems.find((n) => n.id === nav)?.label ?? "Haven";
+
+  const cycleTheme = () => {
+    const order: AppSettings["theme"][] = ["system", "light", "dark"];
+    const cur = settings?.theme ?? "system";
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    void handleUpdateSetting("theme", next);
+  };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--haven-bg)] text-[var(--haven-text)]">
-      {/* Top Application Header */}
-      <header className="sticky top-0 z-30 border-b border-[var(--haven-border)] bg-[var(--haven-surface)]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-3">
-          <div className="flex items-center gap-3">
-            <img
-              src="/haven-logo.png"
-              alt="Haven"
-              className="h-9 w-9 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] p-1"
-            />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold tracking-tight">Haven</span>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--haven-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--haven-accent)]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--haven-accent)]" />
-                  Daemon {daemonStatus ? formatBytes(daemonStatus.memory_bytes) : t.daemonConnected}
-                </span>
+    <div className="haven-canvas flex h-screen w-screen overflow-hidden text-[var(--haven-text)]">
+      {/* Left Frosted Glass Sidebar (Synvero-inspired calm navigation) */}
+      <aside className="glass-sidebar flex w-60 shrink-0 flex-col justify-between p-4">
+        <div className="space-y-6">
+          {/* Brand Header */}
+          <div className="flex items-center gap-3 px-1">
+            <img src="/haven-logo.png" alt="Haven" className="h-9 w-9 object-contain" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-base font-bold tracking-tight">Haven</span>
+                <span className="text-[10px] font-medium text-[var(--haven-muted)]">v0.2</span>
               </div>
-              <span className="text-[11px] text-[var(--haven-muted)]">{t.subtitle}</span>
+              <p className="truncate text-[11px] text-[var(--haven-muted)]">{t.subtitle}</p>
             </div>
           </div>
 
-          <TabPillGlide
-            activeId={nav}
-            onChange={setNav}
+          {/* Primary CTA */}
+          <MagneticButton
+            onClick={() => {
+              setEditingJob(null);
+              setEditorOpen(true);
+            }}
             reducedMotion={reducedMotion}
-            items={[
-              { id: "overview", label: t.navOverview, icon: <LayoutDashboard className="h-3.5 w-3.5" /> },
-              { id: "jobs", label: t.navJobs, icon: <HardDrive className="h-3.5 w-3.5" />, badge: jobs.length },
-              { id: "snapshots", label: t.navSnapshots, icon: <Archive className="h-3.5 w-3.5" /> },
-              { id: "stats", label: t.navStats, icon: <BarChart3 className="h-3.5 w-3.5" /> },
-              { id: "logs", label: t.navLogs, icon: <FileText className="h-3.5 w-3.5" /> },
-              { id: "settings", label: t.navSettings, icon: <SettingsIcon className="h-3.5 w-3.5" /> },
-            ]}
-          />
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3.5 py-2.5 text-xs font-semibold text-[var(--haven-accent-ink)] shadow-xs cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            {t.newBackup}
+          </MagneticButton>
 
-          <div className="flex items-center gap-2">
+          {/* Vertical Gliding Navigation */}
+          <nav className="space-y-1" aria-label="Main navigation">
+            {navItems.map((item) => {
+              const active = nav === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setNav(item.id)}
+                  className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                    active
+                      ? "text-[var(--haven-accent)]"
+                      : "text-[var(--haven-muted)] hover:text-[var(--haven-text)]"
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId={reducedMotion ? undefined : "haven-sidebar-pill"}
+                      transition={{ type: "spring", stiffness: 480, damping: 34 }}
+                      className="absolute inset-0 rounded-xl bg-[var(--haven-accent-soft)] border border-[var(--haven-accent-border)]"
+                    />
+                  )}
+                  <span className="relative z-10 inline-flex items-center gap-2.5">
+                    {item.icon}
+                    {item.label}
+                  </span>
+                  {item.badge !== undefined && item.badge > 0 && (
+                    <span className="relative z-10 rounded-full bg-[var(--haven-accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--haven-accent)]">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Daemon Status & Quick Controls */}
+        <div className="space-y-3 border-t border-[var(--haven-border)] pt-3">
+          <div className="flex items-center justify-between rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/60 px-3 py-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <span className="h-2 w-2 rounded-full bg-[var(--haven-accent)]" />
+              Daemon
+            </span>
+            <span className="text-[var(--haven-muted)]">
+              {daemonStatus ? formatBytes(daemonStatus.memory_bytes) : t.daemonConnected}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-1.5">
             <button
               type="button"
               onClick={() => handleUpdateSetting("language", lang === "de" ? "en" : "de")}
               title={t.languageLabel}
-              className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] px-2.5 py-2 text-[11px] font-semibold uppercase text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+              className="flex-1 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface)] py-1.5 text-[11px] font-semibold uppercase text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
             >
               {lang}
             </button>
             <button
               type="button"
-              onClick={() =>
-                handleUpdateSetting("theme", settings?.theme === "light" ? "dark" : "light")
-              }
-              aria-label={t.darkMode}
-              title={t.darkMode}
-              className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] p-2 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+              onClick={cycleTheme}
+              title={t.themeLabel}
+              className="flex flex-1 items-center justify-center rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface)] py-1.5 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
             >
-              {settings?.theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+              {settings?.theme === "light" ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : settings?.theme === "dark" ? (
+                <Moon className="h-3.5 w-3.5" />
+              ) : (
+                <Monitor className="h-3.5 w-3.5" />
+              )}
             </button>
             <button
               type="button"
               onClick={() => setAboutOpen(true)}
-              aria-label={t.helpAbout}
               title={t.helpAbout}
-              className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] p-2 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+              className="flex flex-1 items-center justify-center rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface)] py-1.5 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
             >
-              <HelpCircle className="h-4 w-4" />
+              <HelpCircle className="h-3.5 w-3.5" />
             </button>
-            <MagneticButton
-              onClick={() => {
-                setEditingJob(null);
-                setEditorOpen(true);
-              }}
-              reducedMotion={reducedMotion}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3.5 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              {t.newBackup}
-            </MagneticButton>
           </div>
         </div>
-      </header>
+      </aside>
 
-      {/* Update Available Banner */}
-      {updateInfo?.update_available && (
-        <div className="border-b border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)]">
-          <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-2.5 text-xs">
+      {/* Main Content Area */}
+      <div className="flex flex-1 flex-col overflow-hidden">
+        {updateInfo?.update_available && (
+          <div className="border-b border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)] px-6 py-2.5 flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-2 text-[var(--haven-accent)] font-medium">
               <Sparkles className="h-4 w-4" />
               {t.updateBanner} <strong>v{updateInfo.latest_version}</strong> {t.updateAvailableText} v
@@ -501,226 +560,243 @@ export function App() {
               reducedMotion={reducedMotion}
             />
           </div>
-        </div>
-      )}
-
-      {/* Main Content */}
-      <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-6 space-y-6">
-        {nav === "overview" && (
-          <SkeletonHandoff
-            loading={loading}
-            reducedMotion={reducedMotion}
-            skeleton={
-              <div className="grid grid-cols-4 gap-4">
-                {[0, 1, 2, 3].map((i) => (
-                  <div key={i} className="haven-skeleton h-28 rounded-2xl" />
-                ))}
-              </div>
-            }
-          >
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {[
-                  {
-                    label: t.kpiProtectedData,
-                    value: formatBytes(stats?.total_original_bytes ?? 0),
-                    sub: `${stats?.total_snapshots ?? 0} ${t.kpiSnapshotsActive}`,
-                    icon: <FolderArchive className="h-4 w-4 text-[var(--haven-accent)]" />,
-                  },
-                  {
-                    label: t.kpiDedupSavings,
-                    value: `${(stats?.dedup_savings_percent ?? 0).toFixed(1)} %`,
-                    sub: `${formatBytes(stats?.dedup_savings_bytes ?? 0)} ${t.kpiSaved}`,
-                    icon: <ShieldCheck className="h-4 w-4 text-[var(--haven-accent)]" />,
-                  },
-                  {
-                    label: t.kpiSuccessRate,
-                    value: `${(stats?.success_rate_percent ?? 100).toFixed(0)} %`,
-                    sub: `${stats?.total_runs ?? 0} ${t.kpiRuns} · ${stats?.failed_runs ?? 0} ${t.kpiErrors}`,
-                    icon: <CheckCircle2 className="h-4 w-4 text-[var(--haven-accent)]" />,
-                  },
-                  {
-                    label: t.kpiThroughput,
-                    value: formatSpeed(stats?.avg_throughput_bps ?? 0),
-                    sub: `${t.kpiDaemonUptime}: ${daemonStatus ? formatUptime(daemonStatus.uptime_seconds) : "—"}`,
-                    icon: <Activity className="h-4 w-4 text-[var(--haven-accent)]" />,
-                  },
-                ].map((kpi) => (
-                  <VelocityTilt
-                    key={kpi.label}
-                    reducedMotion={reducedMotion}
-                    className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5"
-                  >
-                    <div className="flex items-center justify-between text-xs text-[var(--haven-muted)]">
-                      <span>{kpi.label}</span>
-                      {kpi.icon}
-                    </div>
-                    <div className="mt-2 text-2xl font-bold tracking-tight">{kpi.value}</div>
-                    <div className="mt-1 text-xs text-[var(--haven-muted)]">{kpi.sub}</div>
-                  </VelocityTilt>
-                ))}
-              </div>
-
-              {activeProgressList.length > 0 && (
-                <section className="rounded-2xl border border-[var(--haven-accent-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-                  <h2 className="text-sm font-semibold">{t.activeBackups}</h2>
-                  {activeProgressList.map((p) => {
-                    const job = jobs.find((j) => j.id === p.job_id);
-                    return (
-                      <div key={p.job_id} className="space-y-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium">{job?.name ?? p.job_id}</span>
-                          <div className="flex items-center gap-2">
-                            <span className="text-[var(--haven-muted)]">
-                              {formatSpeed(p.speed_bps)} · {Math.round(p.percent)} %
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                p.paused ? havenApi.resumeJob(p.job_id) : havenApi.pauseJob(p.job_id)
-                              }
-                              className="rounded-lg border border-[var(--haven-border)] p-1.5 hover:bg-white/5 cursor-pointer"
-                              title={p.paused ? t.resume : t.pause}
-                            >
-                              {p.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => havenApi.cancelJob(p.job_id)}
-                              className="rounded-lg border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                              title={t.cancel}
-                            >
-                              <Square className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--haven-surface-elevated)]">
-                          <div
-                            className="h-full rounded-full bg-[var(--haven-accent)] transition-all duration-300"
-                            style={{ width: `${p.percent}%` }}
-                          />
-                        </div>
-                        <p className="truncate text-[11px] text-[var(--haven-muted)]">
-                          {p.current_file || t.initializing}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </section>
-              )}
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-semibold">{t.backupJobs}</h2>
-                    <button
-                      type="button"
-                      onClick={() => setNav("jobs")}
-                      className="text-xs text-[var(--haven-accent)] hover:underline cursor-pointer"
-                    >
-                      {t.manageAll}
-                    </button>
-                  </div>
-                  {jobs.length === 0 ? (
-                    <p className="py-8 text-center text-xs text-[var(--haven-muted)]">{t.noJobsHint}</p>
-                  ) : (
-                    jobs.slice(0, 4).map((job) => (
-                      <div
-                        key={job.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] px-4 py-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-medium">{job.name}</span>
-                            {job.encryption_enabled && (
-                              <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--haven-accent)]" />
-                            )}
-                          </div>
-                          <p className="text-[11px] text-[var(--haven-muted)]">
-                            {targetLabel(job.target.kind)} · {t.lastRun}: {formatDateTime(job.last_run_at)}
-                          </p>
-                        </div>
-                        <ButtonToProgress
-                          state={btnStates[job.id] ?? "idle"}
-                          progress={progressByJob[job.id]?.percent ?? 0}
-                          idleLabel={t.backupNow}
-                          doneLabel={t.backedUp}
-                          icon={<Play className="h-3.5 w-3.5" />}
-                          onClick={() => handleRunBackup(job)}
-                          reducedMotion={reducedMotion}
-                        />
-                      </div>
-                    ))
-                  )}
-                </section>
-
-                <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-3">
-                  <h2 className="text-sm font-semibold">{t.recentActivity}</h2>
-                  {(stats?.recent_runs ?? []).length === 0 ? (
-                    <p className="py-8 text-center text-xs text-[var(--haven-muted)]">{t.noRunsYet}</p>
-                  ) : (
-                    (stats?.recent_runs ?? []).slice(0, 5).map((run) => (
-                      <div
-                        key={run.id}
-                        className="flex items-center justify-between rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] px-4 py-3 text-xs"
-                      >
-                        <div>
-                          <div className="font-medium">{run.job_name}</div>
-                          <div className="text-[11px] text-[var(--haven-muted)]">
-                            {formatDateTime(run.started_at)} · {formatDuration(run.duration_ms)}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <span
-                            className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                              run.status === "success"
-                                ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
-                                : run.status === "failed"
-                                ? "bg-rose-500/15 text-rose-400"
-                                : "bg-amber-500/15 text-amber-400"
-                            }`}
-                          >
-                            {run.status === "success" ? t.statusSuccess : run.status}
-                          </span>
-                          <div className="mt-0.5 text-[11px] text-[var(--haven-muted)]">
-                            {formatBytes(run.bytes_stored)} {t.stored}
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </section>
-              </div>
-            </div>
-          </SkeletonHandoff>
         )}
 
-        {nav === "jobs" && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h1 className="text-lg font-semibold">{t.backupJobs}</h1>
-                <p className="text-xs text-[var(--haven-muted)]">{t.jobsSubtitle}</p>
-              </div>
+        <main className="thin-scroll flex-1 overflow-y-auto px-7 py-6 space-y-6">
+          <div className="flex items-center justify-between">
+            <h1 className="text-xl font-semibold tracking-tight">{currentTitle}</h1>
+            {nav === "jobs" && (
               <SearchExpand
                 value={jobQuery}
                 onChange={setJobQuery}
                 placeholder={t.searchJobs}
                 reducedMotion={reducedMotion}
               />
-            </div>
+            )}
+            {nav === "logs" && (
+              <div className="flex items-center gap-2">
+                <SearchExpand
+                  value={logQuery}
+                  onChange={setLogQuery}
+                  placeholder={t.searchLogs}
+                  reducedMotion={reducedMotion}
+                />
+                <button
+                  type="button"
+                  onClick={handleExportDiagnostics}
+                  className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)] px-3 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
+                >
+                  {t.exportDiagnostics}
+                </button>
+              </div>
+            )}
+          </div>
 
+          {nav === "overview" && (
+            <SkeletonHandoff
+              loading={loading}
+              reducedMotion={reducedMotion}
+              skeleton={
+                <div className="grid grid-cols-4 gap-4">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div key={i} className="haven-skeleton h-28 rounded-2xl" />
+                  ))}
+                </div>
+              }
+            >
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                  {[
+                    {
+                      label: t.kpiProtectedData,
+                      value: formatBytes(stats?.total_original_bytes ?? 0),
+                      sub: `${stats?.total_snapshots ?? 0} ${t.kpiSnapshotsActive}`,
+                      icon: <FolderArchive className="h-4 w-4 text-[var(--haven-accent)]" />,
+                    },
+                    {
+                      label: t.kpiDedupSavings,
+                      value: `${(stats?.dedup_savings_percent ?? 0).toFixed(1)} %`,
+                      sub: `${formatBytes(stats?.dedup_savings_bytes ?? 0)} ${t.kpiSaved}`,
+                      icon: <ShieldCheck className="h-4 w-4 text-[var(--haven-accent)]" />,
+                    },
+                    {
+                      label: t.kpiSuccessRate,
+                      value: `${(stats?.success_rate_percent ?? 100).toFixed(0)} %`,
+                      sub: `${stats?.total_runs ?? 0} ${t.kpiRuns} · ${stats?.failed_runs ?? 0} ${t.kpiErrors}`,
+                      icon: <CheckCircle2 className="h-4 w-4 text-[var(--haven-accent)]" />,
+                    },
+                    {
+                      label: t.kpiThroughput,
+                      value: formatSpeed(stats?.avg_throughput_bps ?? 0),
+                      sub: `${t.kpiDaemonUptime}: ${daemonStatus ? formatUptime(daemonStatus.uptime_seconds) : "—"}`,
+                      icon: <Activity className="h-4 w-4 text-[var(--haven-accent)]" />,
+                    },
+                  ].map((kpi) => (
+                    <VelocityTilt
+                      key={kpi.label}
+                      reducedMotion={reducedMotion}
+                      className="glass-card rounded-2xl p-5"
+                    >
+                      <div className="flex items-center justify-between text-xs text-[var(--haven-muted)]">
+                        <span>{kpi.label}</span>
+                        {kpi.icon}
+                      </div>
+                      <div className="mt-2 text-2xl font-bold tracking-tight">{kpi.value}</div>
+                      <div className="mt-1 text-xs text-[var(--haven-muted)]">{kpi.sub}</div>
+                    </VelocityTilt>
+                  ))}
+                </div>
+
+                {activeProgressList.length > 0 && (
+                  <section className="glass-card rounded-2xl border-[var(--haven-accent-border)] p-5 space-y-4">
+                    <h2 className="text-sm font-semibold">{t.activeBackups}</h2>
+                    {activeProgressList.map((p) => {
+                      const job = jobs.find((j) => j.id === p.job_id);
+                      return (
+                        <div key={p.job_id} className="space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium">{job?.name ?? p.job_id}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[var(--haven-muted)]">
+                                {formatSpeed(p.speed_bps)} · {Math.round(p.percent)} %
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  p.paused ? havenApi.resumeJob(p.job_id) : havenApi.pauseJob(p.job_id)
+                                }
+                                className="rounded-lg border border-[var(--haven-border)] p-1.5 hover:bg-white/5 cursor-pointer"
+                                title={p.paused ? t.resume : t.pause}
+                              >
+                                {p.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => havenApi.cancelJob(p.job_id)}
+                                className="rounded-lg border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                title={t.cancel}
+                              >
+                                <Square className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--haven-surface-elevated)]">
+                            <div
+                              className="h-full rounded-full bg-[var(--haven-accent)] transition-all duration-300"
+                              style={{ width: `${p.percent}%` }}
+                            />
+                          </div>
+                          <p className="truncate text-[11px] text-[var(--haven-muted)]">
+                            {p.current_file || t.initializing}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                  <section className="glass-card rounded-2xl p-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-semibold">{t.backupJobs}</h2>
+                      <button
+                        type="button"
+                        onClick={() => setNav("jobs")}
+                        className="text-xs text-[var(--haven-accent)] hover:underline cursor-pointer"
+                      >
+                        {t.manageAll}
+                      </button>
+                    </div>
+                    {jobs.length === 0 ? (
+                      <p className="py-8 text-center text-xs text-[var(--haven-muted)]">{t.noJobsHint}</p>
+                    ) : (
+                      jobs.slice(0, 4).map((job) => (
+                        <div
+                          key={job.id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/60 px-4 py-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-sm font-medium">{job.name}</span>
+                              {job.encryption_enabled && (
+                                <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--haven-accent)]" />
+                              )}
+                            </div>
+                            <p className="text-[11px] text-[var(--haven-muted)]">
+                              {targetLabel(job.target.kind)} · {backupModeLabel(job.backup_mode)} · {t.lastRun}:{" "}
+                              {formatDateTime(job.last_run_at)}
+                            </p>
+                          </div>
+                          <ButtonToProgress
+                            state={btnStates[job.id] ?? "idle"}
+                            progress={progressByJob[job.id]?.percent ?? 0}
+                            idleLabel={t.backupNow}
+                            doneLabel={t.backedUp}
+                            icon={<Play className="h-3.5 w-3.5" />}
+                            onClick={() => handleRunBackup(job)}
+                            reducedMotion={reducedMotion}
+                          />
+                        </div>
+                      ))
+                    )}
+                  </section>
+
+                  <section className="glass-card rounded-2xl p-5 space-y-3">
+                    <h2 className="text-sm font-semibold">{t.recentActivity}</h2>
+                    {(stats?.recent_runs ?? []).length === 0 ? (
+                      <p className="py-8 text-center text-xs text-[var(--haven-muted)]">{t.noRunsYet}</p>
+                    ) : (
+                      (stats?.recent_runs ?? []).slice(0, 5).map((run) => (
+                        <div
+                          key={run.id}
+                          className="flex items-center justify-between rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/60 px-4 py-3 text-xs"
+                        >
+                          <div>
+                            <div className="font-medium">{run.job_name}</div>
+                            <div className="text-[11px] text-[var(--haven-muted)]">
+                              {formatDateTime(run.started_at)} · {formatDuration(run.duration_ms)}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span
+                              className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                run.status === "success"
+                                  ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
+                                  : run.status === "failed"
+                                  ? "bg-rose-500/15 text-rose-400"
+                                  : "bg-amber-500/15 text-amber-400"
+                              }`}
+                            >
+                              {run.status === "success" ? t.statusSuccess : run.status}
+                            </span>
+                            <div className="mt-0.5 text-[11px] text-[var(--haven-muted)]">
+                              {formatBytes(run.bytes_stored)} {t.stored}
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </section>
+                </div>
+              </div>
+            </SkeletonHandoff>
+          )}
+
+          {nav === "jobs" && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredJobs.map((job) => (
                 <VelocityTilt
                   key={job.id}
                   reducedMotion={reducedMotion}
-                  className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4"
+                  className="glass-card rounded-2xl p-5 space-y-4"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-semibold">{job.name}</h3>
+                        <span className="rounded-md bg-[var(--haven-surface-elevated)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--haven-muted)]">
+                          {backupModeLabel(job.backup_mode)}
+                        </span>
                         {job.encryption_enabled && (
                           <span className="inline-flex items-center gap-1 rounded-md bg-[var(--haven-accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--haven-accent)]">
                             <Lock className="h-3 w-3" />
@@ -801,7 +877,7 @@ export function App() {
                     </div>
                   </div>
 
-                  <div className="rounded-xl bg-[var(--haven-bg)] px-3 py-2 text-[11px] text-[var(--haven-muted)] font-mono truncate">
+                  <div className="rounded-xl bg-[var(--haven-bg)]/60 px-3 py-2 text-[11px] text-[var(--haven-muted)] font-mono truncate">
                     {job.sources.join(" · ")}
                   </div>
 
@@ -831,143 +907,143 @@ export function App() {
                 </VelocityTilt>
               ))}
             </div>
-          </div>
-        )}
+          )}
 
-        {nav === "snapshots" && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <section className="lg:col-span-5 rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-4 space-y-2.5">
-              <h2 className="text-sm font-semibold px-1">
-                {t.snapshotsTitle} ({snapshots.length})
-              </h2>
-              {snapshots.length === 0 ? (
-                <p className="py-10 text-center text-xs text-[var(--haven-muted)]">{t.noSnapshots}</p>
-              ) : (
-                snapshots.map((s) => {
-                  const active = selectedSnap?.id === s.id;
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => handleInspectSnapshot(s)}
-                      className={`w-full text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
-                        active
-                          ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)]"
-                          : "border-[var(--haven-border)] bg-[var(--haven-bg)] hover:border-[var(--haven-accent-border)]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-xs font-semibold">
-                        <span>{s.job_name}</span>
-                        <span className="font-mono text-[11px] text-[var(--haven-accent)]">
-                          {s.id.slice(0, 8)}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--haven-muted)]">
-                        <span>{formatDateTime(s.created_at)}</span>
-                        <span>
-                          {s.total_files} {t.files} · {formatBytes(s.total_bytes)}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </section>
-
-            <section className="lg:col-span-7 rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-              {!selectedSnap ? (
-                <div className="py-16 text-center text-xs text-[var(--haven-muted)]">
-                  {t.selectSnapshotHint}
-                </div>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--haven-border)] pb-3">
-                    <div>
-                      <h2 className="text-sm font-semibold">{selectedSnap.job_name}</h2>
-                      <p className="text-[11px] text-[var(--haven-muted)]">
-                        {formatDateTime(selectedSnap.created_at)} · {formatBytes(selectedSnap.stored_bytes)}{" "}
-                        {t.stored} ({t.original}: {formatBytes(selectedSnap.total_bytes)})
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <SearchExpand
-                        value={fileQuery}
-                        onChange={setFileQuery}
-                        placeholder={t.filterFiles}
-                        reducedMotion={reducedMotion}
-                      />
-                      <MagneticButton
-                        onClick={() => setRestoreOpen(true)}
-                        reducedMotion={reducedMotion}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
+          {nav === "snapshots" && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <section className="glass-card lg:col-span-5 rounded-2xl p-4 space-y-2.5">
+                <h2 className="text-sm font-semibold px-1">
+                  {t.snapshotsTitle} ({snapshots.length})
+                </h2>
+                {snapshots.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-[var(--haven-muted)]">{t.noSnapshots}</p>
+                ) : (
+                  snapshots.map((s) => {
+                    const active = selectedSnap?.id === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => handleInspectSnapshot(s)}
+                        className={`w-full text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
+                          active
+                            ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)]"
+                            : "border-[var(--haven-border)] bg-[var(--haven-bg)]/50 hover:border-[var(--haven-accent-border)]"
+                        }`}
                       >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        {t.restore}
-                      </MagneticButton>
-                      <HoldToConfirm
-                        label={t.deleteBtn}
-                        holdingLabel={t.deletingSnap}
-                        onConfirm={async () => {
-                          await havenApi.deleteSnapshot(selectedSnap.job_id, selectedSnap.id);
-                          setSelectedSnap(null);
-                          setInspectedSnap(null);
-                          refreshAll();
-                        }}
-                        reducedMotion={reducedMotion}
-                      />
-                    </div>
+                        <div className="flex items-center justify-between text-xs font-semibold">
+                          <span>{s.job_name}</span>
+                          <span className="font-mono text-[11px] text-[var(--haven-accent)]">
+                            {s.id.slice(0, 8)}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--haven-muted)]">
+                          <span>
+                            {formatDateTime(s.created_at)} · {backupModeLabel(s.backup_mode)}
+                          </span>
+                          <span>
+                            {s.total_files} {t.files} · {formatBytes(s.total_bytes)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </section>
+
+              <section className="glass-card lg:col-span-7 rounded-2xl p-5 space-y-4">
+                {!selectedSnap ? (
+                  <div className="py-16 text-center text-xs text-[var(--haven-muted)]">
+                    {t.selectSnapshotHint}
                   </div>
-
-                  <SkeletonHandoff
-                    loading={loadingSnap}
-                    reducedMotion={reducedMotion}
-                    skeleton={
-                      <div className="space-y-2">
-                        {[0, 1, 2, 3, 4].map((i) => (
-                          <div key={i} className="haven-skeleton h-9 rounded-lg" />
-                        ))}
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--haven-border)] pb-3">
+                      <div>
+                        <h2 className="text-sm font-semibold">{selectedSnap.job_name}</h2>
+                        <p className="text-[11px] text-[var(--haven-muted)]">
+                          {formatDateTime(selectedSnap.created_at)} · {formatBytes(selectedSnap.stored_bytes)}{" "}
+                          {t.stored} ({t.original}: {formatBytes(selectedSnap.total_bytes)})
+                        </p>
                       </div>
-                    }
-                  >
-                    <div className="max-h-[420px] overflow-y-auto divide-y divide-[var(--haven-border)]">
-                      {filteredSnapFiles.map((f) => {
-                        const checked = selectedFiles.includes(f.path);
-                        return (
-                          <label
-                            key={f.path}
-                            className="flex items-center justify-between gap-3 py-2.5 px-2 text-xs hover:bg-white/5 rounded-lg cursor-pointer"
-                          >
-                            <span className="inline-flex items-center gap-2.5 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) =>
-                                  setSelectedFiles((prev) =>
-                                    e.target.checked
-                                      ? [...prev, f.path]
-                                      : prev.filter((p) => p !== f.path)
-                                  )
-                                }
-                              />
-                              <span className="truncate font-mono">{f.path}</span>
-                            </span>
-                            <span className="shrink-0 text-[var(--haven-muted)]">
-                              {formatBytes(f.size)}
-                            </span>
-                          </label>
-                        );
-                      })}
+                      <div className="flex items-center gap-2">
+                        <SearchExpand
+                          value={fileQuery}
+                          onChange={setFileQuery}
+                          placeholder={t.filterFiles}
+                          reducedMotion={reducedMotion}
+                        />
+                        <MagneticButton
+                          onClick={() => setRestoreOpen(true)}
+                          reducedMotion={reducedMotion}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          {t.restore}
+                        </MagneticButton>
+                        <HoldToConfirm
+                          label={t.deleteBtn}
+                          holdingLabel={t.deletingSnap}
+                          onConfirm={async () => {
+                            await havenApi.deleteSnapshot(selectedSnap.job_id, selectedSnap.id);
+                            setSelectedSnap(null);
+                            setInspectedSnap(null);
+                            refreshAll();
+                          }}
+                          reducedMotion={reducedMotion}
+                        />
+                      </div>
                     </div>
-                  </SkeletonHandoff>
-                </>
-              )}
-            </section>
-          </div>
-        )}
 
-        {nav === "stats" && (
-          <div className="space-y-5">
-            <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
+                    <SkeletonHandoff
+                      loading={loadingSnap}
+                      reducedMotion={reducedMotion}
+                      skeleton={
+                        <div className="space-y-2">
+                          {[0, 1, 2, 3, 4].map((i) => (
+                            <div key={i} className="haven-skeleton h-9 rounded-lg" />
+                          ))}
+                        </div>
+                      }
+                    >
+                      <div className="thin-scroll max-h-[420px] overflow-y-auto divide-y divide-[var(--haven-border)]">
+                        {filteredSnapFiles.map((f) => {
+                          const checked = selectedFiles.includes(f.path);
+                          return (
+                            <label
+                              key={f.path}
+                              className="flex items-center justify-between gap-3 py-2.5 px-2 text-xs hover:bg-white/5 rounded-lg cursor-pointer"
+                            >
+                              <span className="inline-flex items-center gap-2.5 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setSelectedFiles((prev) =>
+                                      e.target.checked
+                                        ? [...prev, f.path]
+                                        : prev.filter((p) => p !== f.path)
+                                    )
+                                  }
+                                />
+                                <span className="truncate font-mono">{f.path}</span>
+                              </span>
+                              <span className="shrink-0 text-[var(--haven-muted)]">
+                                {formatBytes(f.size)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </SkeletonHandoff>
+                  </>
+                )}
+              </section>
+            </div>
+          )}
+
+          {nav === "stats" && (
+            <section className="glass-card rounded-2xl p-5 space-y-4">
               <h2 className="text-sm font-semibold">{t.statsTitle}</h2>
               {Object.entries(stats?.storage_by_job ?? {}).map(([name, [orig, stored]]) => {
                 const ratio = orig > 0 ? Math.max(4, Math.min(100, (stored / orig) * 100)) : 0;
@@ -994,187 +1070,221 @@ export function App() {
                 );
               })}
             </section>
-          </div>
-        )}
+          )}
 
-        {nav === "logs" && (
-          <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">{t.logsTitle}</h2>
-              <div className="flex items-center gap-2">
-                <SearchExpand
-                  value={logQuery}
-                  onChange={setLogQuery}
-                  placeholder={t.searchLogs}
-                  reducedMotion={reducedMotion}
-                />
-                <button
-                  type="button"
-                  onClick={handleExportDiagnostics}
-                  className="rounded-xl border border-[var(--haven-border)] px-3 py-2 text-xs font-medium hover:bg-white/5 cursor-pointer"
-                >
-                  {t.exportDiagnostics}
-                </button>
-              </div>
-            </div>
-
-            <div className="max-h-[520px] overflow-y-auto divide-y divide-[var(--haven-border)] font-mono text-xs">
-              {filteredLogs.map((entry) => (
-                <div key={entry.id} className="flex items-start gap-3 py-2.5">
-                  <span className="shrink-0 text-[var(--haven-muted)]">
-                    {formatDateTime(entry.timestamp)}
-                  </span>
-                  <span
-                    className={`shrink-0 uppercase text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                      entry.level === "error"
-                        ? "bg-rose-500/15 text-rose-400"
-                        : entry.level === "warn"
-                        ? "bg-amber-500/15 text-amber-400"
-                        : "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
-                    }`}
-                  >
-                    {entry.level}
-                  </span>
-                  <span className="text-[var(--haven-text)]">{entry.message}</span>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {nav === "settings" && settings && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-              <h2 className="text-sm font-semibold">{t.settingsDaemonTitle}</h2>
-              <ToggleSquash
-                checked={settings.autostart_daemon}
-                onChange={(v) => handleUpdateSetting("autostart_daemon", v)}
-                label={t.autostartDaemon}
-                description={t.autostartDaemonDesc}
-                reducedMotion={reducedMotion}
-              />
-              <ToggleSquash
-                checked={settings.autostart_tray}
-                onChange={(v) => handleUpdateSetting("autostart_tray", v)}
-                label={t.autostartTray}
-                description={t.autostartTrayDesc}
-                reducedMotion={reducedMotion}
-              />
-              <ToggleSquash
-                checked={settings.theme === "dark"}
-                onChange={(v) => handleUpdateSetting("theme", v ? "dark" : "light")}
-                label={t.darkMode}
-                description={t.darkModeDesc}
-                reducedMotion={reducedMotion}
-              />
-              <ToggleSquash
-                checked={settings.reduced_motion}
-                onChange={(v) => handleUpdateSetting("reduced_motion", v)}
-                label={t.reducedMotion}
-                description={t.reducedMotionDesc}
-                reducedMotion={reducedMotion}
-              />
-              <div className="flex items-center justify-between pt-2 border-t border-[var(--haven-border)]">
-                <span className="text-sm font-medium">{t.languageLabel}</span>
-                <div className="inline-flex rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] p-0.5 text-xs">
-                  {(["de", "en"] as const).map((code) => (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => handleUpdateSetting("language", code)}
-                      className={`rounded-md px-3 py-1 font-medium cursor-pointer ${
-                        lang === code
-                          ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
-                          : "text-[var(--haven-muted)]"
+          {nav === "logs" && (
+            <section className="glass-card rounded-2xl p-5">
+              <div className="thin-scroll max-h-[540px] overflow-y-auto divide-y divide-[var(--haven-border)] font-mono text-xs">
+                {filteredLogs.map((entry) => (
+                  <div key={entry.id} className="flex items-start gap-3 py-2.5">
+                    <span className="shrink-0 text-[var(--haven-muted)]">
+                      {formatDateTime(entry.timestamp)}
+                    </span>
+                    <span
+                      className={`shrink-0 uppercase text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        entry.level === "error"
+                          ? "bg-rose-500/15 text-rose-400"
+                          : entry.level === "warn"
+                          ? "bg-amber-500/15 text-amber-400"
+                          : "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
                       }`}
                     >
-                      {code === "de" ? "Deutsch" : "English"}
-                    </button>
-                  ))}
-                </div>
+                      {entry.level}
+                    </span>
+                    <span className="text-[var(--haven-text)]">{entry.message}</span>
+                  </div>
+                ))}
               </div>
             </section>
+          )}
 
-            <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-              <h2 className="text-sm font-semibold">{t.settingsNotifTitle}</h2>
-              <ToggleSquash
-                checked={settings.check_updates_automatically}
-                onChange={(v) => handleUpdateSetting("check_updates_automatically", v)}
-                label={t.autoCheckUpdates}
-                description={t.autoCheckUpdatesDesc}
-                reducedMotion={reducedMotion}
-              />
-              <ToggleSquash
-                checked={settings.notify_on_update}
-                onChange={(v) => handleUpdateSetting("notify_on_update", v)}
-                label={t.notifyUpdate}
-                description={t.notifyUpdateDesc}
-                reducedMotion={reducedMotion}
-              />
-              <ToggleSquash
-                checked={settings.notify_on_failure}
-                onChange={(v) => handleUpdateSetting("notify_on_failure", v)}
-                label={t.notifyFailure}
-                reducedMotion={reducedMotion}
-              />
-              <div className="pt-2 flex items-center justify-between border-t border-[var(--haven-border)]">
-                <span className="text-xs text-[var(--haven-muted)]">
-                  {t.installedVersion}: <strong>v{daemonStatus?.version ?? "0.1.0"}</strong>
-                </span>
-                <ButtonToProgress
-                  state={updateBtnState}
-                  idleLabel={t.checkUpdates}
-                  runningLabel={t.checkingGithub}
-                  doneLabel={t.checked}
-                  icon={<RefreshCw className="h-3.5 w-3.5" />}
-                  onClick={handleCheckUpdates}
+          {nav === "settings" && settings && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <section className="glass-card rounded-2xl p-5 space-y-4">
+                <h2 className="text-sm font-semibold">{t.settingsDaemonTitle}</h2>
+                <ToggleSquash
+                  checked={settings.autostart_daemon}
+                  onChange={(v) => handleUpdateSetting("autostart_daemon", v)}
+                  label={t.autostartDaemon}
+                  description={t.autostartDaemonDesc}
                   reducedMotion={reducedMotion}
-                />
-              </div>
-            </section>
-
-            <section className="lg:col-span-2 rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-              <h2 className="text-sm font-semibold">{t.exportImportTitle}</h2>
-              <p className="text-xs text-[var(--haven-muted)]">{t.exportImportDesc}</p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
-                <input
-                  type="password"
-                  value={exportPassphrase}
-                  onChange={(e) => setExportPassphrase(e.target.value)}
-                  placeholder={t.exportPassPlaceholder}
-                  className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-xs text-[var(--haven-text)] focus:border-[var(--haven-accent)] focus:outline-none"
                 />
                 <ToggleSquash
-                  checked={exportIncludeSecrets}
-                  onChange={setExportIncludeSecrets}
-                  label={t.includeSecrets}
+                  checked={settings.reduced_motion}
+                  onChange={(v) => handleUpdateSetting("reduced_motion", v)}
+                  label={t.reducedMotion}
+                  description={t.reducedMotionDesc}
                   reducedMotion={reducedMotion}
                 />
-              </div>
-              <div className="flex flex-wrap gap-3">
-                <MagneticButton
-                  onClick={handleExportSettings}
+                <div className="flex items-center justify-between pt-2 border-t border-[var(--haven-border)]">
+                  <span className="text-sm font-medium">{t.themeLabel}</span>
+                  <div className="inline-flex rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] p-0.5 text-xs">
+                    {(
+                      [
+                        ["system", t.themeSystem],
+                        ["light", t.themeLight],
+                        ["dark", t.themeDark],
+                      ] as const
+                    ).map(([m, lbl]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => handleUpdateSetting("theme", m)}
+                        className={`rounded-md px-3 py-1 font-medium cursor-pointer ${
+                          settings.theme === m
+                            ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
+                            : "text-[var(--haven-muted)]"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium">{t.languageLabel}</span>
+                  <div className="inline-flex rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] p-0.5 text-xs">
+                    {(["de", "en"] as const).map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => handleUpdateSetting("language", code)}
+                        className={`rounded-md px-3 py-1 font-medium cursor-pointer ${
+                          lang === code
+                            ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
+                            : "text-[var(--haven-muted)]"
+                        }`}
+                      >
+                        {code === "de" ? "Deutsch" : "English"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="pt-2 border-t border-[var(--haven-border)]">
+                  <button
+                    type="button"
+                    onClick={() => setForceOnboarding(true)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
+                  >
+                    <Wand2 className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+                    {t.openSetupAssistant}
+                  </button>
+                </div>
+              </section>
+
+              <section className="glass-card rounded-2xl p-5 space-y-4">
+                <h2 className="text-sm font-semibold">{t.settingsNotifTitle}</h2>
+                <ToggleSquash
+                  checked={settings.check_updates_automatically}
+                  onChange={(v) => handleUpdateSetting("check_updates_automatically", v)}
+                  label={t.autoCheckUpdates}
+                  description={t.autoCheckUpdatesDesc}
                   reducedMotion={reducedMotion}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-4 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {t.exportSettings}
-                </MagneticButton>
-                <label className="inline-flex items-center gap-2 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-4 py-2 text-xs font-medium hover:bg-white/5 cursor-pointer">
-                  <Upload className="h-3.5 w-3.5" />
-                  {t.importSettings}
-                  <input
-                    type="file"
-                    accept=".json,.havenbak"
-                    onChange={handleImportSettings}
-                    className="hidden"
+                />
+                <ToggleSquash
+                  checked={settings.notify_on_update}
+                  onChange={(v) => handleUpdateSetting("notify_on_update", v)}
+                  label={t.notifyUpdate}
+                  reducedMotion={reducedMotion}
+                />
+                <ToggleSquash
+                  checked={settings.notify_on_failure}
+                  onChange={(v) => handleUpdateSetting("notify_on_failure", v)}
+                  label={t.notifyFailure}
+                  reducedMotion={reducedMotion}
+                />
+                <div className="space-y-2.5 pt-2 border-t border-[var(--haven-border)]">
+                  <div>
+                    <label className="block text-xs text-[var(--haven-muted)] mb-1">{t.webhookLabel}</label>
+                    <input
+                      value={settings.webhook_url ?? ""}
+                      onChange={(e) => handleUpdateSetting("webhook_url", e.target.value)}
+                      placeholder="https://discord.com/api/webhooks/..."
+                      className="w-full rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-1.5 text-xs focus:border-[var(--haven-accent)] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--haven-muted)] mb-1">{t.ntfyTopicLabel}</label>
+                    <input
+                      value={settings.ntfy_topic ?? ""}
+                      onChange={(e) => handleUpdateSetting("ntfy_topic", e.target.value)}
+                      placeholder="haven-alerts"
+                      className="w-full rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-1.5 text-xs focus:border-[var(--haven-accent)] focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div className="pt-2 flex items-center justify-between border-t border-[var(--haven-border)]">
+                  <span className="text-xs text-[var(--haven-muted)]">
+                    {t.installedVersion}: <strong>v{daemonStatus?.version ?? "0.2.0"}</strong>
+                  </span>
+                  <ButtonToProgress
+                    state={updateBtnState}
+                    idleLabel={t.checkUpdates}
+                    runningLabel={t.checkingGithub}
+                    doneLabel={t.checked}
+                    icon={<RefreshCw className="h-3.5 w-3.5" />}
+                    onClick={handleCheckUpdates}
+                    reducedMotion={reducedMotion}
                   />
-                </label>
-              </div>
-            </section>
-          </div>
-        )}
-      </main>
+                </div>
+              </section>
+
+              <section className="glass-card lg:col-span-2 rounded-2xl p-5 space-y-4">
+                <h2 className="text-sm font-semibold">{t.exportImportTitle}</h2>
+                <p className="text-xs text-[var(--haven-muted)]">{t.exportImportDesc}</p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+                  <input
+                    type="password"
+                    value={exportPassphrase}
+                    onChange={(e) => setExportPassphrase(e.target.value)}
+                    placeholder={t.exportPassPlaceholder}
+                    className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-xs text-[var(--haven-text)] focus:border-[var(--haven-accent)] focus:outline-none"
+                  />
+                  <ToggleSquash
+                    checked={exportIncludeSecrets}
+                    onChange={setExportIncludeSecrets}
+                    label={t.includeSecrets}
+                    reducedMotion={reducedMotion}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <MagneticButton
+                    onClick={handleExportSettings}
+                    reducedMotion={reducedMotion}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-4 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {t.exportSettings}
+                  </MagneticButton>
+                  <label className="inline-flex items-center gap-2 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-4 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" />
+                    {t.importSettings}
+                    <input
+                      type="file"
+                      accept=".json,.havenbak"
+                      onChange={handleImportSettings}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </section>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* First-Run Setup Assistant (Synvero-style OnboardingModal) */}
+      {settings && (!settings.onboarding_completed || forceOnboarding) && (
+        <OnboardingModal
+          settings={settings}
+          t={t}
+          onChange={handleSaveSettings}
+          onComplete={async () => {
+            await handleSaveSettings({ ...settings, onboarding_completed: true });
+            setForceOnboarding(false);
+          }}
+        />
+      )}
 
       <JobEditorModal
         open={editorOpen}

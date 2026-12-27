@@ -21,6 +21,8 @@ function createEmptyJob(): BackupJob {
     enabled: true,
     sources: [""],
     target: { kind: "local", path: "", usb_volume_label: "", trigger_on_connect: false },
+    backup_mode: "incremental_forever",
+    replication_target: null,
     encryption_enabled: true,
     cipher: "aes256_gcm",
     passphrase: "",
@@ -101,6 +103,16 @@ export function JobEditorModal({
           password: "",
           private_key_path: "",
           remote_path: "/backups/haven",
+        },
+      }));
+    } else if (kind === "web_dav") {
+      setJob((j) => ({
+        ...j,
+        target: {
+          kind: "web_dav",
+          url: "https://cloud.example.com/remote.php/dav/files/user/haven",
+          username: "",
+          password: "",
         },
       }));
     } else {
@@ -261,6 +273,27 @@ export function JobEditorModal({
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1.5">
+                  Backup-Modus (Full / Inkrementell / Differentiell)
+                </label>
+                <select
+                  value={job.backup_mode}
+                  onChange={(e) =>
+                    setJob({
+                      ...job,
+                      backup_mode: e.target.value as BackupJob["backup_mode"],
+                    })
+                  }
+                  className={inputCls}
+                >
+                  <option value="incremental_forever">Incremental-Forever (FastCDC Deduplizierung — Empfohlen)</option>
+                  <option value="full">Vollbackup (Full Baseline)</option>
+                  <option value="incremental">Inkrementell (Änderungen seit letztem Snapshot)</option>
+                  <option value="differential">Differentiell (Änderungen seit letztem Vollbackup)</option>
+                </select>
+              </div>
+
               <div className="pt-2">
                 <ToggleSquash
                   checked={job.enabled}
@@ -275,20 +308,21 @@ export function JobEditorModal({
 
           {tab === "target" && (
             <>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-5 gap-2">
                 {(
                   [
                     ["local", "Lokal / USB"],
                     ["smb", "SMB / NAS"],
                     ["sftp", "SFTP / SSH"],
                     ["s3", "S3 Cloud"],
+                    ["web_dav", "WebDAV"],
                   ] as const
                 ).map(([kind, label]) => (
                   <button
                     key={kind}
                     type="button"
                     onClick={() => setTargetKind(kind)}
-                    className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`rounded-xl border px-2.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                       job.target.kind === kind
                         ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
                         : "border-[var(--haven-border)] bg-[var(--haven-bg)] text-[var(--haven-muted)] hover:text-[var(--haven-text)]"
@@ -298,6 +332,63 @@ export function JobEditorModal({
                   </button>
                 ))}
               </div>
+
+              {job.target.kind === "web_dav" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="col-span-2">
+                    <label className="block text-xs text-[var(--haven-muted)] mb-1">
+                      WebDAV URL (Nextcloud, Hetzner Storage Box, Synology)
+                    </label>
+                    <input
+                      value={job.target.url}
+                      onChange={(e) =>
+                        setJob({
+                          ...job,
+                          target: {
+                            ...(job.target as Extract<StorageTarget, { kind: "web_dav" }>),
+                            url: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="https://cloud.example.com/remote.php/dav/files/user/haven"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--haven-muted)] mb-1">Benutzername</label>
+                    <input
+                      value={job.target.username ?? ""}
+                      onChange={(e) =>
+                        setJob({
+                          ...job,
+                          target: {
+                            ...(job.target as Extract<StorageTarget, { kind: "web_dav" }>),
+                            username: e.target.value,
+                          },
+                        })
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--haven-muted)] mb-1">Passwort / App-Token</label>
+                    <input
+                      type="password"
+                      value={job.target.password ?? ""}
+                      onChange={(e) =>
+                        setJob({
+                          ...job,
+                          target: {
+                            ...(job.target as Extract<StorageTarget, { kind: "web_dav" }>),
+                            password: e.target.value,
+                          },
+                        })
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+              )}
 
               {job.target.kind === "local" && (
                 <div className="space-y-3">

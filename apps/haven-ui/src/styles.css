@@ -1,71 +1,104 @@
 @import "tailwindcss";
 
-/* Haven Design System — Minimalist Glass-Blue & Anthracite
- * Do: crisp edges, precise rounded corners, two-layer motif, calm glass-blue & anthracite contrast.
- * Don't: no neon glows, no shimmer gimmicks, no overloaded gradients.
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Haven v0.2 Design System — Minimalist Frosted Glass-Blue & Anthracite
+ * Inspired by Synvero's calm desktop feel, tailored for Haven's two-layer glass motif.
  */
 :root {
-  color-scheme: dark light;
-  --haven-bg: #11151c;
-  --haven-surface: #181e28;
-  --haven-surface-elevated: #202836;
-  --haven-border: rgba(148, 179, 206, 0.16);
-  --haven-text: #edf2f7;
+  color-scheme: light;
+  font-family: "Segoe UI Variable", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  --haven-bg: #eef3f8;
+  --haven-surface: rgba(255, 255, 255, 0.84);
+  --haven-surface-elevated: rgba(241, 246, 251, 0.92);
+  --haven-border: rgba(148, 163, 184, 0.24);
+  --haven-text: #161e2a;
+  --haven-muted: #55657a;
+  --haven-accent: #2b7cb3;
+  --haven-accent-strong: #1e6699;
+  --haven-accent-soft: rgba(43, 124, 179, 0.12);
+  --haven-accent-border: rgba(43, 124, 179, 0.32);
+  --haven-accent-ink: #ffffff;
+  accent-color: var(--haven-accent);
+}
+
+.dark {
+  color-scheme: dark;
+  --haven-bg: #10151e;
+  --haven-surface: rgba(24, 32, 45, 0.8);
+  --haven-surface-elevated: rgba(31, 41, 57, 0.88);
+  --haven-border: rgba(255, 255, 255, 0.08);
+  --haven-text: #eef3f8;
   --haven-muted: #93a4b8;
   --haven-accent: #7cb9dc;
   --haven-accent-strong: #5ca2cc;
   --haven-accent-soft: rgba(124, 185, 220, 0.14);
   --haven-accent-border: rgba(124, 185, 220, 0.34);
   --haven-accent-ink: #0f1722;
-  --scrollbar-thumb: rgba(148, 179, 206, 0.28);
-  --scrollbar-track: transparent;
-  accent-color: var(--haven-accent);
 }
 
-html.light {
-  color-scheme: light;
-  --haven-bg: #f3f6f9;
-  --haven-surface: #ffffff;
-  --haven-surface-elevated: #eaf0f6;
-  --haven-border: rgba(30, 41, 59, 0.12);
-  --haven-text: #1c2430;
-  --haven-muted: #526277;
-  --haven-accent: #3d85b0;
-  --haven-accent-strong: #2d6f97;
-  --haven-accent-soft: rgba(61, 133, 176, 0.12);
-  --haven-accent-border: rgba(61, 133, 176, 0.3);
-  --haven-accent-ink: #ffffff;
-  --scrollbar-thumb: rgba(30, 41, 59, 0.22);
-}
-
-body {
-  background-color: var(--haven-bg);
-  color: var(--haven-text);
-  font-family: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+html,
+body,
+#root {
+  height: 100%;
   margin: 0;
-  overflow-x: hidden;
+  overflow: hidden;
+  color: var(--haven-text);
 }
 
-* {
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+/* Calm frosted canvas harmonized with the glass-blue & matte anthracite Haven logo */
+.haven-canvas {
+  background-color: #eef3f8;
+  background-image:
+    radial-gradient(58% 48% at 12% 0%, rgba(124, 185, 220, 0.18), transparent 64%),
+    radial-gradient(48% 44% at 92% 100%, rgba(148, 163, 184, 0.12), transparent 60%);
+}
+
+.dark .haven-canvas {
+  background-color: #10151e;
+  background-image:
+    radial-gradient(54% 46% at 12% 0%, rgba(124, 185, 220, 0.08), transparent 62%),
+    radial-gradient(46% 42% at 90% 96%, rgba(100, 116, 139, 0.06), transparent 60%);
+}
+
+.glass-sidebar {
+  background-color: rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.dark .glass-sidebar {
+  background-color: rgba(19, 25, 36, 0.86);
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.glass-card {
+  background-color: var(--haven-surface);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--haven-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+
+.dark .glass-card {
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.22);
+}
+
+.thin-scroll {
   scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
 }
-
-@supports not (scrollbar-color: auto) {
-  * {
-    scrollbar-width: auto;
-  }
-  *::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-  *::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
-    border-radius: 999px;
-  }
-  *::-webkit-scrollbar-track {
-    background: var(--scrollbar-track);
-  }
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.32);
+  border-radius: 9999px;
 }
 
 dialog:modal {
@@ -80,7 +113,7 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgba(12, 16, 23, 0.68);
+  background: rgba(10, 14, 21, 0.64);
   backdrop-filter: blur(6px);
   overflow: hidden;
   overscroll-behavior: contain;

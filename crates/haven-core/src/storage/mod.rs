@@ -2,6 +2,7 @@ pub mod local;
 pub mod s3;
 pub mod sftp;
 pub mod smb;
+pub mod webdav;
 
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::sync::Arc;
 use crate::error::Result;
 use crate::model::StorageTarget;
 
-/// Uniform async storage backend interface for Local/USB, SMB/NAS, SFTP, and S3-compatible targets.
+/// Uniform async storage backend interface for Local/USB, SMB/NAS, SFTP, S3, and WebDAV targets.
 #[async_trait]
 pub trait StorageBackend: Send + Sync {
     async fn put(&self, key: &str, data: Vec<u8>) -> Result<()>;
@@ -65,6 +66,15 @@ pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>>
             access_key_id,
             secret_access_key,
             *force_path_style,
+        )?)),
+        StorageTarget::WebDav {
+            url,
+            username,
+            password,
+        } => Ok(Arc::new(webdav::WebDavBackend::new(
+            url,
+            username.clone(),
+            password.clone(),
         )?)),
     }
 }

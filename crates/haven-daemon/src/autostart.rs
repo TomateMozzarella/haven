@@ -1,8 +1,15 @@
 use anyhow::Result;
-use tracing::{info, warn};
+use haven_core::is_portable_mode;
+use tracing::info;
 
-/// Synchronize OS autostart entries for `havend` and `haven-tray` on Windows 11 and Linux.
-pub fn apply_autostart(autostart_daemon: bool, autostart_tray: bool) -> Result<()> {
+/// Synchronize OS autostart for the unified `havend` background daemon (+ embedded tray).
+/// In Portable Mode, never modifies the Windows Registry or Linux XDG autostart directory.
+pub fn apply_autostart(autostart_daemon: bool, _autostart_tray: bool) -> Result<()> {
+    if is_portable_mode() {
+        info!("Portable mode active — skipping OS autostart registration");
+        return Ok(());
+    }
+
     let current_exe = std::env::current_exe()?;
     let bin_dir = current_exe
         .parent()
@@ -11,23 +18,18 @@ pub fn apply_autostart(autostart_daemon: bool, autostart_tray: bool) -> Result<(
     #[cfg(target_os = "windows")]
     {
         let daemon_exe = bin_dir.join("havend.exe");
-        let tray_exe = bin_dir.join("haven-tray.exe");
         set_windows_run_key("HavenDaemon", &daemon_exe, autostart_daemon)?;
-        set_windows_run_key("HavenTray", &tray_exe, autostart_tray)?;
+        // Clean up legacy separate tray Run key if present from v0.1.0
+        set_windows_run_key("HavenTray", &daemon_exe, false)?;
     }
 
     #[cfg(not(target_os = "windows"))]
     {
         let daemon_exe = bin_dir.join("havend");
-        let tray_exe = bin_dir.join("haven-tray");
         set_linux_autostart("havend", "Haven Backup Daemon", &daemon_exe, autostart_daemon)?;
-        set_linux_autostart("haven-tray", "Haven System Tray", &tray_exe, autostart_tray)?;
     }
 
-    info!(
-        autostart_daemon,
-        autostart_tray, "Updated OS autostart configuration"
-    );
+    info!(autostart_daemon, "Updated OS autostart configuration");
     Ok(())
 }
 
@@ -36,7 +38,7 @@ fn set_windows_run_key(name: &str, exe: &std::path::Path, enable: bool) -> Resul
     use std::process::Command;
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     if enable {
-        let status = Command::new("reg")
+        let _ = Command::new("reg")
             .args([
                 "add",
                 key,
@@ -49,9 +51,6 @@ fn set_windows_run_key(name: &str, exe: &std::path::Path, enable: bool) -> Resul
                 "/f",
             ])
             .status()?;
-        if !status.success() {
-            warn!(name, "Failed to register Windows Run key");
-        }
     } else {
         let _ = Command::new("reg")
             .args(["delete", key, "/v", name, "/f"])
@@ -84,9 +83,7 @@ fn set_linux_autostart(
         );
         std::fs::write(&desktop_file, content)?;
     } else if desktop_file.exists() {
-        if let Err(e) = std::fs::remove_file(&desktop_file) {
-            warn!(path = %desktop_file.display(), error = %e, "Failed to remove Linux autostart file");
-        }
+        let _ = std::fs::remove_file(&desktop_file);
     }
     Ok(())
 }

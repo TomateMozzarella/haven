@@ -1,5 +1,9 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod autostart;
+mod notify;
 mod scheduler;
+mod tray;
 mod updater;
 
 use anyhow::Result;
@@ -30,7 +34,7 @@ struct DaemonState {
     active_runs: Mutex<HashMap<String, Arc<RunControl>>>,
     latest_update: Mutex<Option<UpdateInfo>>,
     events_tx: broadcast::Sender<DaemonEvent>,
-    shutdown: Notify,
+    shutdown: Arc<Notify>,
 }
 
 impl DaemonState {
@@ -42,7 +46,7 @@ impl DaemonState {
             active_runs: Mutex::new(HashMap::new()),
             latest_update: Mutex::new(None),
             events_tx,
-            shutdown: Notify::new(),
+            shutdown: Arc::new(Notify::new()),
         })
     }
 
@@ -144,8 +148,20 @@ impl DaemonState {
                 job_id: job.id.clone(),
                 job_name: job.name.clone(),
                 status,
-                message: msg,
+                message: msg.clone(),
             });
+
+            let settings = state.db.get_settings().unwrap_or_default();
+            let is_err = status == RunStatus::Failed;
+            if (is_err && settings.notify_on_failure) || (!is_err && settings.notify_on_success) {
+                let title = if is_err {
+                    format!("Haven Error — {}", job.name)
+                } else {
+                    format!("Haven — {}", job.name)
+                };
+                notify::send_desktop(&title, &msg);
+                notify::send_external(&settings, &title, &msg, is_err).await;
+            }
         });
 
         Ok(run_id_ret)
@@ -440,6 +456,46 @@ async fn main() -> Result<()> {
         });
     }
 
+    // Spawn embedded native system tray (single background process in Task Manager)
+    // Pass `--no-tray` on headless servers or in automated tests.
+    let no_tray = std::env::args().any(|a| a == "--no-tray");
+    if !no_tray {
+        let s_pause = Arc::clone(&state);
+        let s_resume = Arc::clone(&state);
+        let s_upd = Arc::clone(&state);
+        let rt_handle = tokio::runtime::Handle::current();
+        tray::spawn_embedded_tray(
+            Arc::new(move || {
+                let runs = s_pause.active_runs.lock().unwrap();
+                for c in runs.values() {
+                    c.pause();
+                }
+            }),
+            Arc::new(move || {
+                let runs = s_resume.active_runs.lock().unwrap();
+                for c in runs.values() {
+                    c.resume();
+                }
+            }),
+            Arc::new(move || {
+                let st = Arc::clone(&s_upd);
+                rt_handle.spawn(async move {
+                    if let Ok(info) = updater::check_github_updates().await {
+                        *st.latest_update.lock().unwrap() = Some(info.clone());
+                        if info.update_available {
+                            notify::send_desktop(
+                                "Haven Update Available",
+                                &format!("Version v{} is ready to install.", info.latest_version),
+                            );
+                            let _ = st.events_tx.send(DaemonEvent::UpdateAvailable(info));
+                        }
+                    }
+                });
+            }),
+            Arc::clone(&state.shutdown),
+        );
+    }
+
     // Background GitHub update checker (checks at startup + every 6 hours)
     {
         let upd_state = Arc::clone(&state);
@@ -454,6 +510,13 @@ async fn main() -> Result<()> {
                 if let Ok(info) = updater::check_github_updates().await {
                     *upd_state.latest_update.lock().unwrap() = Some(info.clone());
                     if info.update_available && settings.notify_on_update {
+                        notify::send_desktop(
+                            "Haven Update Available",
+                            &format!(
+                                "Version v{} is available (current: v{}).",
+                                info.latest_version, info.current_version
+                            ),
+                        );
                         let _ = upd_state
                             .events_tx
                             .send(DaemonEvent::UpdateAvailable(info));

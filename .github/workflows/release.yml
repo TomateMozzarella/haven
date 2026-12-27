@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows 11 Installer
+    name: Build Windows 11 Installer & Portable
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,24 +18,46 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build Rust daemon, tray, and CLI
+      - name: Build Rust daemon (with embedded tray & icon) and CLI
         run: cargo build --release --workspace
-      - name: Build Haven UI (Tauri v2)
+      - name: Build Haven UI (Tauri v2 with embedded custom-protocol frontend)
         working-directory: apps/haven-ui
         run: |
           npm ci
           npm run build
-          cargo build --release --manifest-path src-tauri/Cargo.toml
+          cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol
       - name: Build Branded Inno Setup Installer
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart("v")
           iscc "/DMyAppVersion=$version" installer\windows\haven.iss
-      - name: Upload Windows Installer
+      - name: Build Windows Portable ZIP
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $dir = "portable-win64"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item "apps\haven-ui\src-tauri\target\release\haven-ui.exe" "$dir\"
+          Copy-Item "target\release\havend.exe" "$dir\"
+          Copy-Item "target\release\haven.exe" "$dir\"
+          Copy-Item "LICENSE" "$dir\"
+          Set-Content -Path "$dir\portable.flag" -Value "portable=true"
+          Set-Content -Path "$dir\README-PORTABLE.txt" -Value @"
+Haven v$version (Portable Edition)
+==================================
+1. Double-click haven-ui.exe to launch Haven.
+2. Because 'portable.flag' is present in this folder, all settings, jobs,
+   and local databases are stored inside .\data\ next to the executables.
+3. No Windows Registry entries or %APPDATA% files are modified.
+"@
+          Compress-Archive -Path "$dir\*" -DestinationPath "Haven-Portable-$version-win64.zip" -Force
+      - name: Upload Windows Installer & Portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: haven-windows-installer
-          path: installer/windows/Output/*.exe
+          name: haven-windows
+          path: |
+            installer/windows/Output/*.exe
+            Haven-Portable-*-win64.zip
 
   build-linux:
     name: Build Linux Binaries
@@ -55,7 +77,7 @@ jobs:
       - name: Package Linux tarball
         run: |
           mkdir -p dist-linux
-          cp target/release/havend target/release/haven-tray target/release/haven dist-linux/
+          cp target/release/havend target/release/haven dist-linux/
           cp installer/linux/havend.service installer/linux/haven.desktop dist-linux/
           tar -czf haven-${{ github.ref_name }}-linux-x86_64.tar.gz -C dist-linux .
       - name: Upload Linux Tarball
@@ -74,7 +96,6 @@ jobs:
           path: artifacts
           merge-multiple: true
       - name: Extract Changelog Notes for Release
-        id: changelog
         shell: python3 {0}
         run: |
           import os, re
@@ -92,4 +113,5 @@ jobs:
           generate_release_notes: false
           files: |
             artifacts/*.exe
+            artifacts/*.zip
             artifacts/*.tar.gz

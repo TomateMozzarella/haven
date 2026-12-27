@@ -1,3 +1,4 @@
+export type BackupMode = "incremental_forever" | "full" | "incremental" | "differential";
 export type CipherSuite = "aes256_gcm" | "x_cha_cha20_poly1305";
 export type RunStatus = "running" | "paused" | "success" | "warning" | "failed" | "cancelled";
 export type ConflictStrategy = "overwrite" | "skip" | "rename";
@@ -34,6 +35,12 @@ export type StorageTarget =
       access_key_id: string;
       secret_access_key: string;
       force_path_style: boolean;
+    }
+  | {
+      kind: "web_dav";
+      url: string;
+      username?: string | null;
+      password?: string | null;
     };
 
 export type Schedule =
@@ -73,6 +80,8 @@ export interface BackupJob {
   enabled: boolean;
   sources: string[];
   target: StorageTarget;
+  backup_mode: BackupMode;
+  replication_target?: StorageTarget | null;
   encryption_enabled: boolean;
   cipher: CipherSuite;
   passphrase?: string | null;
@@ -106,6 +115,8 @@ export interface SnapshotSummary {
   job_name: string;
   hostname: string;
   created_at: string;
+  backup_mode?: BackupMode;
+  replicated?: boolean;
   total_files: number;
   total_bytes: number;
   stored_bytes: number;
@@ -201,13 +212,17 @@ export interface LogEntry {
 export interface AppSettings {
   autostart_daemon: boolean;
   autostart_tray: boolean;
-  theme: "dark" | "light";
+  theme: "system" | "dark" | "light";
   language: string;
+  onboarding_completed: boolean;
   reduced_motion: boolean;
   check_updates_automatically: boolean;
   notify_on_success: boolean;
   notify_on_failure: boolean;
   notify_on_update: boolean;
+  webhook_url?: string | null;
+  ntfy_url?: string | null;
+  ntfy_topic?: string | null;
   default_bandwidth_limit_kib_s: number;
   log_retention_days: number;
 }

@@ -391,6 +391,7 @@ impl HavenDb {
                     crate::model::StorageTarget::S3 {
                         secret_access_key, ..
                     } => *secret_access_key = String::new(),
+                    crate::model::StorageTarget::WebDav { password, .. } => *password = None,
                     _ => {}
                 }
             }

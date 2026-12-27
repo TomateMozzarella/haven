@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Resource-friendly background backup daemon (havend) for Haven"
+description = "Unified, resource-friendly background backup daemon & system tray (havend) for Haven"
 
 [[bin]]
 name = "havend"
@@ -28,3 +28,15 @@ sysinfo.workspace = true
 interprocess.workspace = true
 haven-core.workspace = true
 haven-ipc.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+notify-rust = "4.11"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = "0.19"
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.2"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
