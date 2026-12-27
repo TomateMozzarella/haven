@@ -5,6 +5,9 @@ pub mod engine;
 pub mod error;
 pub mod filter;
 pub mod model;
+pub mod pack;
+pub mod platform;
+pub mod secrets;
 pub mod storage;
 pub mod vss;
 

@@ -1,5 +1,6 @@
 export type BackupMode = "incremental_forever" | "full" | "incremental" | "differential";
 export type CipherSuite = "aes256_gcm" | "x_cha_cha20_poly1305";
+export type PostBackupAction = "none" | "sleep" | "shutdown";
 export type RunStatus = "running" | "paused" | "success" | "warning" | "failed" | "cancelled";
 export type ConflictStrategy = "overwrite" | "skip" | "rename";
 
@@ -60,12 +61,18 @@ export interface RetentionPolicy {
 
 export interface PerformanceConfig {
   max_bandwidth_kib_s: number;
+  bandwidth_window_enabled: boolean;
+  bandwidth_window_start_hour: number;
+  bandwidth_window_end_hour: number;
+  bandwidth_window_limit_kib_s: number;
   max_threads: number;
   compression_level: number;
   adaptive_compression: boolean;
   pause_on_battery: boolean;
+  pause_on_metered: boolean;
   low_io_priority: boolean;
   use_vss: boolean;
+  post_backup_action: PostBackupAction;
 }
 
 export interface HookConfig {
@@ -81,6 +88,9 @@ export interface BackupJob {
   sources: string[];
   target: StorageTarget;
   backup_mode: BackupMode;
+  full_every_n_runs: number;
+  auto_prune_after_backup: boolean;
+  verify_sample_percent: number;
   replication_target?: StorageTarget | null;
   encryption_enabled: boolean;
   cipher: CipherSuite;
@@ -116,6 +126,9 @@ export interface SnapshotSummary {
   hostname: string;
   created_at: string;
   backup_mode?: BackupMode;
+  parent_snapshot_id?: string | null;
+  base_full_snapshot_id?: string | null;
+  source_roots?: Record<string, string>;
   replicated?: boolean;
   total_files: number;
   total_bytes: number;
@@ -128,6 +141,41 @@ export interface SnapshotSummary {
 export interface Snapshot extends SnapshotSummary {
   cipher: CipherSuite;
   files: FileEntry[];
+}
+
+export interface ImportRepositoryRequest {
+  name: string;
+  target: StorageTarget;
+  encryption_enabled: boolean;
+  cipher: CipherSuite;
+  passphrase?: string | null;
+}
+
+export interface FileVersionEntry {
+  snapshot_id: string;
+  created_at: string;
+  backup_mode: BackupMode;
+  size: number;
+  modified_unix: number;
+  file_hash?: string | null;
+}
+
+export interface DryRunBackupReport {
+  total_files: number;
+  files_to_upload: number;
+  files_skipped_cached: number;
+  total_bytes: number;
+  estimated_read_bytes: number;
+  excluded_count: number;
+  sample_files: string[];
+}
+
+export interface DryRunRestoreReport {
+  total_files: number;
+  total_bytes: number;
+  conflicts_existing: number;
+  destination_preview: string;
+  sample_files: string[];
 }
 
 export interface RunRecord {
@@ -209,6 +257,17 @@ export interface LogEntry {
   message: string;
 }
 
+export interface SmtpConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  password?: string | null;
+  from: string;
+  to: string;
+  starttls: boolean;
+}
+
 export interface AppSettings {
   autostart_daemon: boolean;
   autostart_tray: boolean;
@@ -223,6 +282,7 @@ export interface AppSettings {
   webhook_url?: string | null;
   ntfy_url?: string | null;
   ntfy_topic?: string | null;
+  smtp: SmtpConfig;
   default_bandwidth_limit_kib_s: number;
   log_retention_days: number;
 }

@@ -7,12 +7,14 @@ import {
   CheckCircle2,
   Download,
   Edit3,
+  Eye,
   FileText,
   FolderArchive,
   HardDrive,
   HelpCircle,
   LayoutDashboard,
   Lock,
+  Mail,
   Monitor,
   Moon,
   MoreHorizontal,
@@ -37,6 +39,7 @@ import type {
   ConflictStrategy,
   DaemonStatusInfo,
   DashboardStats,
+  DryRunBackupReport,
   LogEntry,
   Snapshot,
   SnapshotSummary,
@@ -68,6 +71,10 @@ import { JobEditorModal } from "./components/JobEditorModal";
 import { RestoreModal } from "./components/RestoreModal";
 import { HelpAboutModal } from "./components/HelpAboutModal";
 import { OnboardingModal } from "./components/OnboardingModal";
+import { SnapshotTree } from "./components/SnapshotTree";
+import { FileVersionsModal } from "./components/FileVersionsModal";
+import { ImportRepoModal } from "./components/ImportRepoModal";
+import { DryRunModal } from "./components/DryRunModal";
 
 type NavTab = "overview" | "jobs" | "snapshots" | "stats" | "logs" | "settings";
 
@@ -98,6 +105,11 @@ export function App() {
   const [loadingSnap, setLoadingSnap] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restoreOverrideSnapId, setRestoreOverrideSnapId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [dryRunJob, setDryRunJob] = useState<BackupJob | null>(null);
+  const [dryRunReport, setDryRunReport] = useState<DryRunBackupReport | null>(null);
+  const [versionsFile, setVersionsFile] = useState<string | null>(null);
 
   const [exportPassphrase, setExportPassphrase] = useState("");
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
@@ -266,16 +278,25 @@ export function App() {
     }
   };
 
-  const handleRestore = async (destination: string, conflict: ConflictStrategy) => {
+  const handleRestore = async (
+    destination: string,
+    conflict: ConflictStrategy,
+    restoreToOriginal: boolean
+  ) => {
     if (!selectedSnap) return;
+    const snapId = restoreOverrideSnapId ?? selectedSnap.id;
     const res = await havenApi.restore({
       job_id: selectedSnap.job_id,
-      snapshot_id: selectedSnap.id,
+      snapshot_id: snapId,
       paths: selectedFiles,
       destination,
       conflict,
+      restore_to_original: restoreToOriginal,
     });
-    notify(`${res.restored_files} ${t.files} → ${destination}`);
+    setRestoreOverrideSnapId(null);
+    notify(
+      `${res.restored_files} ${t.files} → ${restoreToOriginal ? t.restoreToOriginal : destination}`
+    );
   };
 
   const handleSaveSettings = async (next: AppSettings) => {
@@ -290,6 +311,15 @@ export function App() {
   const handleUpdateSetting = async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     if (!settings) return;
     await handleSaveSettings({ ...settings, [key]: value });
+  };
+
+  const handleTestNotif = async (channel: "desktop" | "webhook" | "ntfy" | "smtp") => {
+    try {
+      const msg = await havenApi.testNotification(channel);
+      notify(msg);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e), "err");
+    }
   };
 
   const handleCheckUpdates = async () => {
@@ -309,24 +339,20 @@ export function App() {
   };
 
   const handleInstallUpdate = async () => {
-    if (isTauriRuntime()) {
-      try {
-        setUpdateBtnState("running");
-        const { check } = await import("@tauri-apps/plugin-updater");
-        const update = await check();
-        if (update) {
-          await update.downloadAndInstall();
-          setUpdateBtnState("done");
-          return;
-        }
-      } catch {
-        // Fallback to release URL
-      } finally {
-        setUpdateBtnState("idle");
+    try {
+      setUpdateBtnState("running");
+      const res = await havenApi.installUpdate();
+      setUpdateBtnState(res.started ? "done" : "idle");
+      notify(res.message);
+      if (!res.started && updateInfo?.release_url) {
+        await havenApi.openExternal(updateInfo.release_url);
       }
-    }
-    if (updateInfo?.release_url) {
-      await havenApi.openExternal(updateInfo.release_url);
+    } catch (e) {
+      setUpdateBtnState("idle");
+      notify(e instanceof Error ? e.message : String(e), "err");
+      if (updateInfo?.release_url) {
+        await havenApi.openExternal(updateInfo.release_url);
+      }
     }
   };
 
@@ -400,14 +426,6 @@ export function App() {
     [logs, logQuery]
   );
 
-  const filteredSnapFiles = useMemo(
-    () =>
-      (inspectedSnap?.files ?? []).filter(
-        (f) => !f.is_dir && (!fileQuery || f.path.toLowerCase().includes(fileQuery.toLowerCase()))
-      ),
-    [inspectedSnap, fileQuery]
-  );
-
   const navItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: "overview", label: t.navOverview, icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: "jobs", label: t.navJobs, icon: <HardDrive className="h-4 w-4" />, badge: jobs.length },
@@ -438,7 +456,9 @@ export function App() {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="text-base font-bold tracking-tight">Haven</span>
-                <span className="text-[10px] font-medium text-[var(--haven-muted)]">v0.2</span>
+                <span className="text-[10px] font-medium text-[var(--haven-muted)]">
+                  v{(daemonStatus?.version ?? "0.3.0").split(".").slice(0, 2).join(".")}
+                </span>
               </div>
               <p className="truncate text-[11px] text-[var(--haven-muted)]">{t.subtitle}</p>
             </div>
@@ -566,12 +586,22 @@ export function App() {
           <div className="flex items-center justify-between">
             <h1 className="text-xl font-semibold tracking-tight">{currentTitle}</h1>
             {nav === "jobs" && (
-              <SearchExpand
-                value={jobQuery}
-                onChange={setJobQuery}
-                placeholder={t.searchJobs}
-                reducedMotion={reducedMotion}
-              />
+              <div className="flex items-center gap-2">
+                <SearchExpand
+                  value={jobQuery}
+                  onChange={setJobQuery}
+                  placeholder={t.searchJobs}
+                  reducedMotion={reducedMotion}
+                />
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)] px-3 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+                  {t.importRepo}
+                </button>
+              </div>
             )}
             {nav === "logs" && (
               <div className="flex items-center gap-2">
@@ -837,6 +867,34 @@ export function App() {
                             },
                           },
                           {
+                            label: t.dryRunPreview,
+                            icon: <Eye className="h-3.5 w-3.5" />,
+                            onClick: async () => {
+                              setDryRunJob(job);
+                              setDryRunReport(null);
+                              try {
+                                const report = await havenApi.dryRunBackup(job.id);
+                                setDryRunReport(report);
+                              } catch (e) {
+                                setDryRunJob(null);
+                                notify(e instanceof Error ? e.message : String(e), "err");
+                              }
+                            },
+                          },
+                          {
+                            label: t.syncSnapshots,
+                            icon: <RefreshCw className="h-3.5 w-3.5" />,
+                            onClick: async () => {
+                              try {
+                                const r = await havenApi.syncRepoSnapshots(job.id);
+                                notify(`${r.snapshots_synced} snapshot(s) synced`);
+                                refreshAll();
+                              } catch (e) {
+                                notify(e instanceof Error ? e.message : String(e), "err");
+                              }
+                            },
+                          },
+                          {
                             label: t.verifyIntegrity,
                             icon: <ShieldCheck className="h-3.5 w-3.5" />,
                             onClick: async () => {
@@ -1006,35 +1064,14 @@ export function App() {
                         </div>
                       }
                     >
-                      <div className="thin-scroll max-h-[420px] overflow-y-auto divide-y divide-[var(--haven-border)]">
-                        {filteredSnapFiles.map((f) => {
-                          const checked = selectedFiles.includes(f.path);
-                          return (
-                            <label
-                              key={f.path}
-                              className="flex items-center justify-between gap-3 py-2.5 px-2 text-xs hover:bg-white/5 rounded-lg cursor-pointer"
-                            >
-                              <span className="inline-flex items-center gap-2.5 min-w-0">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(e) =>
-                                    setSelectedFiles((prev) =>
-                                      e.target.checked
-                                        ? [...prev, f.path]
-                                        : prev.filter((p) => p !== f.path)
-                                    )
-                                  }
-                                />
-                                <span className="truncate font-mono">{f.path}</span>
-                              </span>
-                              <span className="shrink-0 text-[var(--haven-muted)]">
-                                {formatBytes(f.size)}
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
+                      <SnapshotTree
+                        files={inspectedSnap?.files ?? []}
+                        query={fileQuery}
+                        selectedPaths={selectedFiles}
+                        t={t}
+                        onChangeSelected={setSelectedFiles}
+                        onOpenVersions={(relPath) => setVersionsFile(relPath)}
+                      />
                     </SkeletonHandoff>
                   </>
                 )}
@@ -1195,7 +1232,16 @@ export function App() {
                 />
                 <div className="space-y-2.5 pt-2 border-t border-[var(--haven-border)]">
                   <div>
-                    <label className="block text-xs text-[var(--haven-muted)] mb-1">{t.webhookLabel}</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs text-[var(--haven-muted)]">{t.webhookLabel}</label>
+                      <button
+                        type="button"
+                        onClick={() => handleTestNotif("webhook")}
+                        className="text-[11px] font-medium text-[var(--haven-accent)] hover:underline cursor-pointer"
+                      >
+                        {t.sendTest}
+                      </button>
+                    </div>
                     <input
                       value={settings.webhook_url ?? ""}
                       onChange={(e) => handleUpdateSetting("webhook_url", e.target.value)}
@@ -1204,7 +1250,16 @@ export function App() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-[var(--haven-muted)] mb-1">{t.ntfyTopicLabel}</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs text-[var(--haven-muted)]">{t.ntfyTopicLabel}</label>
+                      <button
+                        type="button"
+                        onClick={() => handleTestNotif("ntfy")}
+                        className="text-[11px] font-medium text-[var(--haven-accent)] hover:underline cursor-pointer"
+                      >
+                        {t.sendTest}
+                      </button>
+                    </div>
                     <input
                       value={settings.ntfy_topic ?? ""}
                       onChange={(e) => handleUpdateSetting("ntfy_topic", e.target.value)}
@@ -1212,10 +1267,19 @@ export function App() {
                       className="w-full rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-1.5 text-xs focus:border-[var(--haven-accent)] focus:outline-none"
                     />
                   </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => handleTestNotif("desktop")}
+                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
+                    >
+                      {t.testDesktop}
+                    </button>
+                  </div>
                 </div>
                 <div className="pt-2 flex items-center justify-between border-t border-[var(--haven-border)]">
                   <span className="text-xs text-[var(--haven-muted)]">
-                    {t.installedVersion}: <strong>v{daemonStatus?.version ?? "0.2.0"}</strong>
+                    {t.installedVersion}: <strong>v{daemonStatus?.version ?? "0.3.0"}</strong>
                   </span>
                   <ButtonToProgress
                     state={updateBtnState}
@@ -1227,6 +1291,98 @@ export function App() {
                     reducedMotion={reducedMotion}
                   />
                 </div>
+              </section>
+
+              <section className="glass-card lg:col-span-2 rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Mail className="h-4 w-4 text-[var(--haven-accent)]" />
+                    <h2 className="text-sm font-semibold">{t.smtpTitle}</h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleTestNotif("smtp")}
+                    className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-1.5 text-xs font-medium text-[var(--haven-accent)] hover:border-[var(--haven-accent-border)] cursor-pointer"
+                  >
+                    {t.sendTest}
+                  </button>
+                </div>
+                <ToggleSquash
+                  checked={settings.smtp?.enabled ?? false}
+                  onChange={(v) =>
+                    handleUpdateSetting("smtp", { ...settings.smtp, enabled: v })
+                  }
+                  label={t.smtpEnable}
+                  reducedMotion={reducedMotion}
+                />
+                {settings.smtp?.enabled && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    <input
+                      value={settings.smtp.host}
+                      onChange={(e) =>
+                        handleUpdateSetting("smtp", { ...settings.smtp, host: e.target.value })
+                      }
+                      placeholder={t.smtpHost}
+                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
+                    />
+                    <input
+                      type="number"
+                      value={settings.smtp.port}
+                      onChange={(e) =>
+                        handleUpdateSetting("smtp", {
+                          ...settings.smtp,
+                          port: Number(e.target.value) || 587,
+                        })
+                      }
+                      placeholder={t.smtpPort}
+                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
+                    />
+                    <div className="flex items-center">
+                      <ToggleSquash
+                        checked={settings.smtp.starttls}
+                        onChange={(v) =>
+                          handleUpdateSetting("smtp", { ...settings.smtp, starttls: v })
+                        }
+                        label={t.smtpStarttls}
+                        reducedMotion={reducedMotion}
+                      />
+                    </div>
+                    <input
+                      value={settings.smtp.username}
+                      onChange={(e) =>
+                        handleUpdateSetting("smtp", { ...settings.smtp, username: e.target.value })
+                      }
+                      placeholder={t.smtpUser}
+                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      value={settings.smtp.password ?? ""}
+                      onChange={(e) =>
+                        handleUpdateSetting("smtp", { ...settings.smtp, password: e.target.value })
+                      }
+                      placeholder={t.smtpPass}
+                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
+                    />
+                    <div />
+                    <input
+                      value={settings.smtp.from}
+                      onChange={(e) =>
+                        handleUpdateSetting("smtp", { ...settings.smtp, from: e.target.value })
+                      }
+                      placeholder={t.smtpFrom}
+                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
+                    />
+                    <input
+                      value={settings.smtp.to}
+                      onChange={(e) =>
+                        handleUpdateSetting("smtp", { ...settings.smtp, to: e.target.value })
+                      }
+                      placeholder={t.smtpTo}
+                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 md:col-span-2 focus:border-[var(--haven-accent)] focus:outline-none"
+                    />
+                  </div>
+                )}
               </section>
 
               <section className="glass-card lg:col-span-2 rounded-2xl p-5 space-y-4">
@@ -1289,6 +1445,7 @@ export function App() {
       <JobEditorModal
         open={editorOpen}
         initialJob={editingJob}
+        t={t}
         onClose={() => setEditorOpen(false)}
         onSave={handleSaveJob}
         reducedMotion={reducedMotion}
@@ -1296,12 +1453,56 @@ export function App() {
 
       <RestoreModal
         open={restoreOpen}
-        snapshotId={selectedSnap?.id ?? ""}
+        jobId={selectedSnap?.job_id ?? ""}
+        snapshotId={restoreOverrideSnapId ?? selectedSnap?.id ?? ""}
         selectedPaths={selectedFiles}
+        sourceRoots={inspectedSnap?.source_roots ?? selectedSnap?.source_roots}
         t={t}
-        onClose={() => setRestoreOpen(false)}
+        onClose={() => {
+          setRestoreOpen(false);
+          setRestoreOverrideSnapId(null);
+        }}
         onRestore={handleRestore}
         reducedMotion={reducedMotion}
+      />
+
+      <FileVersionsModal
+        open={Boolean(versionsFile && selectedSnap)}
+        jobId={selectedSnap?.job_id ?? ""}
+        relPath={versionsFile ?? ""}
+        t={t}
+        onClose={() => setVersionsFile(null)}
+        onPickVersionRestore={(snapId, relPath) => {
+          setRestoreOverrideSnapId(snapId);
+          setSelectedFiles([relPath]);
+          setRestoreOpen(true);
+        }}
+      />
+
+      <ImportRepoModal
+        open={importOpen}
+        t={t}
+        reducedMotion={reducedMotion}
+        onClose={() => setImportOpen(false)}
+        onImported={async (msg) => {
+          notify(msg);
+          await refreshAll();
+        }}
+      />
+
+      <DryRunModal
+        open={Boolean(dryRunJob)}
+        jobName={dryRunJob?.name ?? ""}
+        report={dryRunReport}
+        t={t}
+        reducedMotion={reducedMotion}
+        onClose={() => {
+          setDryRunJob(null);
+          setDryRunReport(null);
+        }}
+        onStartNow={() => {
+          if (dryRunJob) void handleRunBackup(dryRunJob);
+        }}
       />
 
       <HelpAboutModal

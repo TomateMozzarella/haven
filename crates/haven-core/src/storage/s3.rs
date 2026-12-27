@@ -239,36 +239,32 @@ impl StorageBackend for S3Backend {
 
     async fn list(&self, prefix: &str) -> Result<Vec<String>> {
         let fk = self.full_key(prefix);
-        let query = format!("list-type=2&prefix={}", percent_encode(&fk));
-        let resp = self
-            .signed_request(Method::GET, None, &query, Vec::new())
-            .await?;
-        if !resp.status().is_success() {
-            return Err(HavenError::Storage(format!(
-                "S3 LIST failed ({})",
-                resp.status()
-            )));
-        }
-        let xml = resp.text().await.unwrap_or_default();
-        let mut keys = Vec::new();
         let strip_prefix = if self.prefix.is_empty() {
             String::new()
         } else {
             format!("{}/", self.prefix)
         };
-        let mut rest = xml.as_str();
-        while let Some(start) = rest.find("<Key>") {
-            rest = &rest[start + 5..];
-            if let Some(end) = rest.find("</Key>") {
-                let raw_key = &rest[..end];
-                let clean = raw_key
-                    .strip_prefix(&strip_prefix)
-                    .unwrap_or(raw_key)
-                    .to_string();
-                keys.push(clean);
-                rest = &rest[end + 6..];
-            } else {
-                break;
+        let mut keys = Vec::new();
+        let mut continuation_token: Option<String> = None;
+
+        loop {
+            let query = build_list_v2_query(&fk, continuation_token.as_deref());
+            let resp = self
+                .signed_request(Method::GET, None, &query, Vec::new())
+                .await?;
+            if !resp.status().is_success() {
+                return Err(HavenError::Storage(format!(
+                    "S3 LIST failed ({})",
+                    resp.status()
+                )));
+            }
+            let xml = resp.text().await.unwrap_or_default();
+            let (page_keys, next_token) = parse_list_v2_xml(&xml, &strip_prefix);
+            keys.extend(page_keys);
+
+            match next_token {
+                Some(tok) if !tok.is_empty() => continuation_token = Some(tok),
+                _ => break,
             }
         }
         Ok(keys)
@@ -290,5 +286,102 @@ impl StorageBackend for S3Backend {
             "S3 bucket '{}' reachable at {}",
             self.bucket, self.endpoint
         ))
+    }
+}
+
+/// Build an alphabetically sorted AWS SigV4 canonical query string for ListObjectsV2.
+pub(crate) fn build_list_v2_query(prefix: &str, continuation_token: Option<&str>) -> String {
+    match continuation_token {
+        Some(tok) if !tok.is_empty() => format!(
+            "continuation-token={}&list-type=2&prefix={}",
+            percent_encode(tok),
+            percent_encode(prefix)
+        ),
+        _ => format!("list-type=2&prefix={}", percent_encode(prefix)),
+    }
+}
+
+fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml[start..].find(&close)?;
+    Some(xml_unescape(&xml[start..start + end]))
+}
+
+pub(crate) fn xml_unescape(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// Parse an S3 ListObjectsV2 XML response, returning keys (with `strip_prefix` removed)
+/// and the `NextContinuationToken` when `IsTruncated` is `true`.
+pub(crate) fn parse_list_v2_xml(xml: &str, strip_prefix: &str) -> (Vec<String>, Option<String>) {
+    let mut keys = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<Key>") {
+        rest = &rest[start + 5..];
+        if let Some(end) = rest.find("</Key>") {
+            let decoded = xml_unescape(&rest[..end]);
+            let clean = decoded
+                .strip_prefix(strip_prefix)
+                .unwrap_or(&decoded)
+                .to_string();
+            keys.push(clean);
+            rest = &rest[end + 6..];
+        } else {
+            break;
+        }
+    }
+    let truncated = extract_xml_tag(xml, "IsTruncated")
+        .map(|v| v.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let next_token = if truncated {
+        extract_xml_tag(xml, "NextContinuationToken")
+    } else {
+        None
+    };
+    (keys, next_token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_v2_query_sorted_for_sigv4() {
+        assert_eq!(
+            build_list_v2_query("haven/chunks", None),
+            "list-type=2&prefix=haven%2Fchunks"
+        );
+        assert_eq!(
+            build_list_v2_query("haven/chunks", Some("abc+/==")),
+            "continuation-token=abc%2B%2F%3D%3D&list-type=2&prefix=haven%2Fchunks"
+        );
+    }
+
+    #[test]
+    fn list_v2_xml_pagination_and_unescape() {
+        let page1 = r#"<ListBucketResult>
+            <IsTruncated>true</IsTruncated>
+            <NextContinuationToken>tok+1&amp;2</NextContinuationToken>
+            <Contents><Key>haven/chunks/a&amp;b</Key></Contents>
+            <Contents><Key>haven/chunks/c&lt;d&gt;</Key></Contents>
+        </ListBucketResult>"#;
+        let (keys1, tok1) = parse_list_v2_xml(page1, "haven/");
+        assert_eq!(keys1, vec!["chunks/a&b", "chunks/c<d>"]);
+        assert_eq!(tok1.as_deref(), Some("tok+1&2"));
+
+        let page2 = r#"<ListBucketResult>
+            <IsTruncated>false</IsTruncated>
+            <Contents><Key>haven/packs/p1.pack</Key></Contents>
+        </ListBucketResult>"#;
+        let (keys2, tok2) = parse_list_v2_xml(page2, "haven/");
+        assert_eq!(keys2, vec!["packs/p1.pack"]);
+        assert!(tok2.is_none());
     }
 }

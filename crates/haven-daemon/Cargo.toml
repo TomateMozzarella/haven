@@ -28,6 +28,9 @@ sysinfo.workspace = true
 interprocess.workspace = true
 haven-core.workspace = true
 haven-ipc.workspace = true
+lettre.workspace = true
+sha2.workspace = true
+hex.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 notify-rust = "4.11"
 

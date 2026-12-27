@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -27,13 +27,23 @@ pub enum CipherSuite {
     XChaCha20Poly1305,
 }
 
+/// Post-backup host power action executed after a backup completes with no other jobs running.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PostBackupAction {
+    #[default]
+    None,
+    Sleep,
+    Shutdown,
+}
+
 /// Supported storage targets: Local/USB, SMB/NAS, SFTP, S3-compatible, and WebDAV.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StorageTarget {
     Local {
         path: String,
-        /// Optional USB volume label or serial for auto-triggering when drive connects.
+        /// Optional USB volume label or serial (e.g. `HAVEN_USB` or `1A2B-3C4D`) for drive-letter-independent resolution.
         #[serde(default)]
         usb_volume_label: Option<String>,
         #[serde(default)]
@@ -146,12 +156,21 @@ pub struct HookConfig {
     pub abort_on_pre_failure: bool,
 }
 
-/// Resource throttling & power awareness.
+/// Resource throttling, power awareness & bandwidth time-windows.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PerformanceConfig {
-    /// 0 = unlimited. Upload/write rate limit in KiB/s.
+    /// 0 = unlimited. Default upload/write rate limit in KiB/s.
     #[serde(default)]
     pub max_bandwidth_kib_s: u64,
+    /// Optional time-window bandwidth cap (e.g. daytime limit while unlimited at night).
+    #[serde(default)]
+    pub bandwidth_window_enabled: bool,
+    #[serde(default = "default_bw_start_hour")]
+    pub bandwidth_window_start_hour: u8,
+    #[serde(default = "default_bw_end_hour")]
+    pub bandwidth_window_end_hour: u8,
+    #[serde(default)]
+    pub bandwidth_window_limit_kib_s: u64,
     /// 0 = auto (half of logical cores, min 1).
     #[serde(default)]
     pub max_threads: usize,
@@ -162,14 +181,51 @@ pub struct PerformanceConfig {
     pub adaptive_compression: bool,
     #[serde(default = "default_true")]
     pub pause_on_battery: bool,
+    #[serde(default)]
+    pub pause_on_metered: bool,
     #[serde(default = "default_true")]
     pub low_io_priority: bool,
     #[serde(default = "default_true")]
     pub use_vss: bool,
+    #[serde(default)]
+    pub post_backup_action: PostBackupAction,
+}
+
+impl PerformanceConfig {
+    /// Compute the effective bandwidth limit in bytes/sec for the current local hour.
+    pub fn effective_bandwidth_bps(&self) -> u64 {
+        let hour = chrono::Local::now().hour() as u8;
+        self.effective_bandwidth_bps_at_hour(hour)
+    }
+
+    pub fn effective_bandwidth_bps_at_hour(&self, hour: u8) -> u64 {
+        if self.bandwidth_window_enabled {
+            let start = self.bandwidth_window_start_hour % 24;
+            let end = self.bandwidth_window_end_hour % 24;
+            let in_window = if start == end {
+                true
+            } else if start < end {
+                hour >= start && hour < end
+            } else {
+                // Overnight wrap-around window (e.g. 22:00 -> 06:00)
+                hour >= start || hour < end
+            };
+            if in_window {
+                return self.bandwidth_window_limit_kib_s.saturating_mul(1024);
+            }
+        }
+        self.max_bandwidth_kib_s.saturating_mul(1024)
+    }
 }
 
 fn default_compression_level() -> i32 {
     3
+}
+fn default_bw_start_hour() -> u8 {
+    8
+}
+fn default_bw_end_hour() -> u8 {
+    22
 }
 fn default_true() -> bool {
     true
@@ -179,12 +235,18 @@ impl Default for PerformanceConfig {
     fn default() -> Self {
         Self {
             max_bandwidth_kib_s: 0,
+            bandwidth_window_enabled: false,
+            bandwidth_window_start_hour: 8,
+            bandwidth_window_end_hour: 22,
+            bandwidth_window_limit_kib_s: 0,
             max_threads: 0,
             compression_level: 3,
             adaptive_compression: true,
             pause_on_battery: true,
+            pause_on_metered: false,
             low_io_priority: true,
             use_vss: true,
+            post_backup_action: PostBackupAction::None,
         }
     }
 }
@@ -200,12 +262,21 @@ pub struct BackupJob {
     /// Backup strategy: IncrementalForever (default), Full, Incremental, or Differential.
     #[serde(default)]
     pub backup_mode: BackupMode,
+    /// For `Incremental` / `Differential`: force a fresh `Full` baseline every N runs (0 = never).
+    #[serde(default)]
+    pub full_every_n_runs: u32,
+    /// Automatically run GFS pruning after each successful backup.
+    #[serde(default)]
+    pub auto_prune_after_backup: bool,
+    /// Random chunk sample percentage (0..=100) verified after each successful backup (0 = disabled).
+    #[serde(default)]
+    pub verify_sample_percent: u8,
     /// Optional 3-2-1 secondary replication target (e.g., NAS -> S3/WebDAV offsite mirror).
     #[serde(default)]
     pub replication_target: Option<StorageTarget>,
     pub encryption_enabled: bool,
     pub cipher: CipherSuite,
-    /// Passphrase stored locally (protected in OS keyring / local config).
+    /// Passphrase stored locally (sealed with OS DPAPI / machine key).
     #[serde(default)]
     pub passphrase: Option<String>,
     pub schedule: Schedule,
@@ -241,6 +312,9 @@ impl BackupJob {
             sources,
             target,
             backup_mode: BackupMode::IncrementalForever,
+            full_every_n_runs: 0,
+            auto_prune_after_backup: false,
+            verify_sample_percent: 0,
             replication_target: None,
             encryption_enabled: true,
             cipher: CipherSuite::Aes256Gcm,
@@ -290,6 +364,16 @@ pub struct FileEntry {
     pub file_hash: Option<String>,
 }
 
+/// Cached local file metadata used for millisecond `mtime + size` fast-skip checks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedFileEntry {
+    pub rel_path: String,
+    pub modified_unix: i64,
+    pub size: u64,
+    pub file_hash: String,
+    pub chunks: Vec<String>,
+}
+
 /// Immutable snapshot metadata stored both in the repository and cached locally.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -300,6 +384,13 @@ pub struct Snapshot {
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub backup_mode: BackupMode,
+    #[serde(default)]
+    pub parent_snapshot_id: Option<String>,
+    #[serde(default)]
+    pub base_full_snapshot_id: Option<String>,
+    /// Maps each snapshot `root_label` back to its original absolute path for 1-click restore.
+    #[serde(default)]
+    pub source_roots: HashMap<String, String>,
     #[serde(default)]
     pub replicated: bool,
     pub total_files: u64,
@@ -323,6 +414,12 @@ pub struct SnapshotSummary {
     #[serde(default)]
     pub backup_mode: BackupMode,
     #[serde(default)]
+    pub parent_snapshot_id: Option<String>,
+    #[serde(default)]
+    pub base_full_snapshot_id: Option<String>,
+    #[serde(default)]
+    pub source_roots: HashMap<String, String>,
+    #[serde(default)]
     pub replicated: bool,
     pub total_files: u64,
     pub total_bytes: u64,
@@ -341,6 +438,9 @@ impl From<&Snapshot> for SnapshotSummary {
             hostname: s.hostname.clone(),
             created_at: s.created_at,
             backup_mode: s.backup_mode,
+            parent_snapshot_id: s.parent_snapshot_id.clone(),
+            base_full_snapshot_id: s.base_full_snapshot_id.clone(),
+            source_roots: s.source_roots.clone(),
             replicated: s.replicated,
             total_files: s.total_files,
             total_bytes: s.total_bytes,
@@ -405,6 +505,53 @@ pub struct RestoreRequest {
     pub paths: Vec<String>,
     pub destination: String,
     pub conflict: ConflictStrategy,
+    /// Restore directly to the original recorded source paths (`Snapshot.source_roots`).
+    #[serde(default)]
+    pub restore_to_original: bool,
+}
+
+/// Request to attach an existing remote/local repository on a fresh machine (Disaster Recovery).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportRepositoryRequest {
+    pub name: String,
+    pub target: StorageTarget,
+    pub encryption_enabled: bool,
+    pub cipher: CipherSuite,
+    #[serde(default)]
+    pub passphrase: Option<String>,
+}
+
+/// Single historical version of a file across snapshots.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileVersionEntry {
+    pub snapshot_id: String,
+    pub created_at: DateTime<Utc>,
+    pub backup_mode: BackupMode,
+    pub size: u64,
+    pub modified_unix: i64,
+    pub file_hash: Option<String>,
+}
+
+/// Preview report produced by backup dry-run without reading file bodies or writing data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryRunBackupReport {
+    pub total_files: u64,
+    pub files_to_upload: u64,
+    pub files_skipped_cached: u64,
+    pub total_bytes: u64,
+    pub estimated_read_bytes: u64,
+    pub excluded_count: u64,
+    pub sample_files: Vec<String>,
+}
+
+/// Preview report produced by restore dry-run without writing any files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryRunRestoreReport {
+    pub total_files: u64,
+    pub total_bytes: u64,
+    pub conflicts_existing: u64,
+    pub destination_preview: String,
+    pub sample_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -455,6 +602,46 @@ pub struct DashboardStats {
     pub storage_by_job: HashMap<String, (u64, u64)>,
 }
 
+/// SMTP email reporting configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SmtpConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_smtp_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default = "default_true")]
+    pub starttls: bool,
+}
+
+fn default_smtp_port() -> u16 {
+    587
+}
+
+impl Default for SmtpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 587,
+            username: String::new(),
+            password: None,
+            from: String::new(),
+            to: String::new(),
+            starttls: true,
+        }
+    }
+}
+
 /// Global application & daemon settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -476,6 +663,8 @@ pub struct AppSettings {
     pub ntfy_url: Option<String>,
     #[serde(default)]
     pub ntfy_topic: Option<String>,
+    #[serde(default)]
+    pub smtp: SmtpConfig,
     pub default_bandwidth_limit_kib_s: u64,
     pub log_retention_days: u32,
 }
@@ -496,6 +685,7 @@ impl Default for AppSettings {
             webhook_url: None,
             ntfy_url: Some("https://ntfy.sh".into()),
             ntfy_topic: None,
+            smtp: SmtpConfig::default(),
             default_bandwidth_limit_kib_s: 0,
             log_retention_days: 30,
         }

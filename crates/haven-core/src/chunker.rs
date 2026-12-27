@@ -1,6 +1,9 @@
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use fastcdc::v2020::FastCDC;
+use fastcdc::v2020::{FastCDC, StreamCDC};
 
 use crate::error::{HavenError, Result};
 
@@ -35,6 +38,87 @@ pub struct ChunkData {
     pub hash: String,
     pub offset: usize,
     pub length: usize,
+}
+
+/// Reader wrapper that feeds every byte read into a shared BLAKE3 hasher for streaming file hashing.
+struct TeeHashReader<R: Read> {
+    inner: R,
+    hasher: Arc<Mutex<blake3::Hasher>>,
+}
+
+impl<R: Read> Read for TeeHashReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            if let Ok(mut h) = self.hasher.lock() {
+                h.update(&buf[..n]);
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// Streaming FastCDC reader producing bounded-memory chunk batches and the final full-file BLAKE3 hash.
+pub struct StreamingFileChunker {
+    cdc: StreamCDC<TeeHashReader<BufReader<File>>>,
+    hasher: Arc<Mutex<blake3::Hasher>>,
+    done: bool,
+}
+
+impl StreamingFileChunker {
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        let reader = BufReader::with_capacity(256 * 1024, file);
+        let hasher = Arc::new(Mutex::new(blake3::Hasher::new()));
+        let tee = TeeHashReader {
+            inner: reader,
+            hasher: Arc::clone(&hasher),
+        };
+        let cdc = StreamCDC::new(tee, CHUNK_MIN, CHUNK_AVG, CHUNK_MAX);
+        Ok(Self {
+            cdc,
+            hasher,
+            done: false,
+        })
+    }
+
+    /// Read up to `max_chunks` raw chunks without loading the entire file into memory.
+    pub fn next_batch(&mut self, max_chunks: usize) -> Result<Vec<Vec<u8>>> {
+        if self.done {
+            return Ok(Vec::new());
+        }
+        let mut batch = Vec::with_capacity(max_chunks);
+        let mut batch_bytes = 0usize;
+        let max_batch_bytes = 16 * 1024 * 1024;
+        for _ in 0..max_chunks {
+            match self.cdc.next() {
+                Some(Ok(chunk)) => {
+                    batch_bytes += chunk.data.len();
+                    batch.push(chunk.data);
+                    if batch_bytes >= max_batch_bytes {
+                        break;
+                    }
+                }
+                Some(Err(e)) => {
+                    self.done = true;
+                    return Err(HavenError::Io(std::io::Error::other(format!(
+                        "FastCDC stream read error: {e}"
+                    ))));
+                }
+                None => {
+                    self.done = true;
+                    break;
+                }
+            }
+        }
+        Ok(batch)
+    }
+
+    /// Finalize the incremental full-file BLAKE3 hash (call after `next_batch` returns empty).
+    pub fn finish_file_hash(self) -> String {
+        let guard = self.hasher.lock().unwrap();
+        guard.finalize().to_hex().to_string()
+    }
 }
 
 /// Split an in-memory buffer into content-defined chunks using FastCDC + BLAKE3.
@@ -110,5 +194,29 @@ mod tests {
         assert!(packed.len() < first.len() / 10);
         let unpacked = decompress_chunk(&packed).unwrap();
         assert_eq!(unpacked, first);
+    }
+
+    #[test]
+    fn streaming_chunker_matches_full_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("big.bin");
+        let content: Vec<u8> = (0..1_800_000u32).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+        std::fs::write(&file_path, &content).unwrap();
+
+        let mut chunker = StreamingFileChunker::open(&file_path).unwrap();
+        let mut reassembled = Vec::new();
+        loop {
+            let batch = chunker.next_batch(2).unwrap();
+            if batch.is_empty() {
+                break;
+            }
+            for c in batch {
+                reassembled.extend_from_slice(&c);
+            }
+        }
+        let streamed_hash = chunker.finish_file_hash();
+        let expected_hash = blake3::hash(&content).to_hex().to_string();
+        assert_eq!(streamed_hash, expected_hash);
+        assert_eq!(reassembled, content);
     }
 }

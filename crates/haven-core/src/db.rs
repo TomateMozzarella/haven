@@ -7,11 +7,12 @@ use std::sync::Mutex;
 use crate::crypto::{decrypt_with_passphrase, encrypt_with_passphrase};
 use crate::error::{HavenError, Result};
 use crate::model::{
-    AppSettings, BackupJob, DashboardStats, LogEntry, RunRecord, RunStatus, SettingsExportBundle,
-    Snapshot, SnapshotSummary,
+    AppSettings, BackupJob, CachedFileEntry, DashboardStats, FileEntry, LogEntry, RunRecord,
+    RunStatus, SettingsExportBundle, Snapshot, SnapshotSummary,
 };
+use crate::secrets;
 
-/// Thread-safe SQLite store for jobs, run history, snapshot cache, logs, and settings.
+/// Thread-safe SQLite store for jobs, run history, snapshot cache, file fast-skip cache, logs, and settings.
 pub struct HavenDb {
     conn: Mutex<Connection>,
     path: PathBuf,
@@ -63,6 +64,16 @@ impl HavenDb {
                 summary_json TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS file_cache (
+                job_id TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                modified_unix INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                file_hash TEXT NOT NULL,
+                chunks_json TEXT NOT NULL,
+                PRIMARY KEY (job_id, rel_path)
+            );
+
             CREATE TABLE IF NOT EXISTS logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 timestamp TEXT NOT NULL,
@@ -88,12 +99,13 @@ impl HavenDb {
     }
 
     pub fn upsert_job(&self, job: &BackupJob) -> Result<()> {
-        let json = serde_json::to_string(job)?;
+        let sealed = secrets::seal_job(job);
+        let json = serde_json::to_string(&sealed)?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO jobs (id, json, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
-            params![job.id, json, Utc::now().to_rfc3339()],
+            params![sealed.id, json, Utc::now().to_rfc3339()],
         )?;
         Ok(())
     }
@@ -106,7 +118,7 @@ impl HavenDb {
         for row in rows {
             let json = row?;
             if let Ok(job) = serde_json::from_str::<BackupJob>(&json) {
-                jobs.push(job);
+                jobs.push(secrets::unseal_job(&job));
             }
         }
         Ok(jobs)
@@ -119,13 +131,15 @@ impl HavenDb {
                 r.get(0)
             })
             .map_err(|_| HavenError::JobNotFound(id.to_string()))?;
-        Ok(serde_json::from_str(&json)?)
+        let job: BackupJob = serde_json::from_str(&json)?;
+        Ok(secrets::unseal_job(&job))
     }
 
     pub fn delete_job(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM jobs WHERE id = ?1", params![id])?;
         conn.execute("DELETE FROM snapshots WHERE job_id = ?1", params![id])?;
+        conn.execute("DELETE FROM file_cache WHERE job_id = ?1", params![id])?;
         Ok(())
     }
 
@@ -251,6 +265,101 @@ impl HavenDb {
         Ok(out)
     }
 
+    pub fn replace_cached_snapshots(&self, job_id: &str, snaps: &[Snapshot]) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM snapshots WHERE job_id = ?1", params![job_id])?;
+        for snap in snaps {
+            let summary = SnapshotSummary::from(snap);
+            let json = serde_json::to_string(&summary)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO snapshots
+                 (id, job_id, created_at, total_files, total_bytes, stored_bytes, summary_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    snap.id,
+                    snap.job_id,
+                    snap.created_at.to_rfc3339(),
+                    snap.total_files as i64,
+                    snap.total_bytes as i64,
+                    snap.stored_bytes as i64,
+                    json
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_file_cache(&self, job_id: &str) -> Result<HashMap<String, CachedFileEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT rel_path, modified_unix, size, file_hash, chunks_json
+             FROM file_cache WHERE job_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![job_id], |r| {
+            let rel_path: String = r.get(0)?;
+            let modified_unix: i64 = r.get(1)?;
+            let size: i64 = r.get(2)?;
+            let file_hash: String = r.get(3)?;
+            let chunks_json: String = r.get(4)?;
+            Ok((rel_path, modified_unix, size, file_hash, chunks_json))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (rel_path, modified_unix, size, file_hash, chunks_json) = row?;
+            if let Ok(chunks) = serde_json::from_str::<Vec<String>>(&chunks_json) {
+                out.insert(
+                    rel_path.clone(),
+                    CachedFileEntry {
+                        rel_path,
+                        modified_unix,
+                        size: size.max(0) as u64,
+                        file_hash,
+                        chunks,
+                    },
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn save_file_cache(&self, job_id: &str, entries: &[FileEntry]) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM file_cache WHERE job_id = ?1", params![job_id])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO file_cache (job_id, rel_path, modified_unix, size, file_hash, chunks_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for e in entries {
+                if e.is_dir {
+                    continue;
+                }
+                if let Some(ref hash) = e.file_hash {
+                    let chunks_json = serde_json::to_string(&e.chunks)?;
+                    stmt.execute(params![
+                        job_id,
+                        e.path,
+                        e.modified_unix,
+                        e.size as i64,
+                        hash,
+                        chunks_json
+                    ])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_file_cache(&self, job_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM file_cache WHERE job_id = ?1", params![job_id])?;
+        Ok(())
+    }
+
     pub fn add_log(&self, level: &str, job_id: Option<&str>, message: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -292,13 +401,17 @@ impl HavenDb {
             |r| r.get(0),
         );
         match res {
-            Ok(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
+            Ok(json) => {
+                let s: AppSettings = serde_json::from_str(&json).unwrap_or_default();
+                Ok(secrets::unseal_settings(&s))
+            }
             Err(_) => Ok(AppSettings::default()),
         }
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
-        let json = serde_json::to_string(settings)?;
+        let sealed = secrets::seal_settings(settings);
+        let json = serde_json::to_string(&sealed)?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO kv_settings (key, value) VALUES ('app_settings', ?1)",
@@ -380,19 +493,15 @@ impl HavenDb {
         include_secrets: bool,
         passphrase: Option<&str>,
     ) -> Result<Vec<u8>> {
-        let settings = self.get_settings()?;
+        let mut settings = self.get_settings()?;
         let mut jobs = self.list_jobs()?;
         if !include_secrets {
+            settings.smtp.password = None;
             for j in &mut jobs {
                 j.passphrase = None;
-                match &mut j.target {
-                    crate::model::StorageTarget::Smb { password, .. } => *password = None,
-                    crate::model::StorageTarget::Sftp { password, .. } => *password = None,
-                    crate::model::StorageTarget::S3 {
-                        secret_access_key, ..
-                    } => *secret_access_key = String::new(),
-                    crate::model::StorageTarget::WebDav { password, .. } => *password = None,
-                    _ => {}
+                strip_target_secrets(&mut j.target);
+                if let Some(ref mut rep) = j.replication_target {
+                    strip_target_secrets(rep);
                 }
             }
         }
@@ -430,6 +539,18 @@ impl HavenDb {
             &format!("Imported settings and {count} backup job(s)"),
         )?;
         Ok(count)
+    }
+}
+
+fn strip_target_secrets(target: &mut crate::model::StorageTarget) {
+    match target {
+        crate::model::StorageTarget::Smb { password, .. }
+        | crate::model::StorageTarget::Sftp { password, .. }
+        | crate::model::StorageTarget::WebDav { password, .. } => *password = None,
+        crate::model::StorageTarget::S3 {
+            secret_access_key, ..
+        } => *secret_access_key = String::new(),
+        crate::model::StorageTarget::Local { .. } => {}
     }
 }
 

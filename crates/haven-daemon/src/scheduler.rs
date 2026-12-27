@@ -1,24 +1,23 @@
 use chrono::{Datelike, Duration, Local, Timelike, Utc};
 use cron::Schedule as CronSchedule;
 use haven_core::model::{BackupJob, Schedule, StorageTarget};
-use std::path::Path;
+use haven_core::platform;
 use std::str::FromStr;
 
-/// Determine whether a backup job is currently due according to its schedule or missed-backup catch-up.
+/// Determine whether a backup job is currently due according to its schedule, USB volume ID, or missed-backup catch-up.
 pub fn is_job_due(job: &BackupJob) -> bool {
     if !job.enabled {
         return false;
     }
 
-    // USB auto-trigger: if target is Local with trigger_on_connect and path exists,
-    // trigger if never run or last run was > 6 hours ago.
+    // USB auto-trigger: resolve drive by volume label/serial OR configured path so drive-letter changes still trigger.
     if let StorageTarget::Local {
         ref path,
+        ref usb_volume_label,
         trigger_on_connect: true,
-        ..
     } = job.target
     {
-        if Path::new(path).exists() {
+        if platform::resolve_usb_target_path(path, usb_volume_label.as_deref()).is_some() {
             let needs_run = match job.last_run_at {
                 None => true,
                 Some(last) => Utc::now() - last > Duration::hours(6),
@@ -89,29 +88,12 @@ pub fn is_job_due(job: &BackupJob) -> bool {
     }
 }
 
-/// Detect whether the host is currently running on battery power (best-effort, zero overhead).
+/// Detect whether the host is currently running on battery power.
 pub fn is_on_battery() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
-            for entry in entries.flatten() {
-                let status_path = entry.path().join("status");
-                if let Ok(status) = std::fs::read_to_string(status_path) {
-                    if status.trim().eq_ignore_ascii_case("Discharging") {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-    #[cfg(target_os = "windows")]
-    {
-        // Fast check via PowerShell only when needed; default false on desktops
-        false
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        false
-    }
+    platform::is_on_battery()
+}
+
+/// Detect whether the host is currently on a metered network connection.
+pub fn is_metered_connection() -> bool {
+    platform::is_metered_connection()
 }

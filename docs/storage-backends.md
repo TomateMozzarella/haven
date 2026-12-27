@@ -1,20 +1,25 @@
 # Storage Backends
 
-Haven v1 ships with four production-ready storage backends implementing a unified async `StorageBackend` trait.
+Haven ships with five production-ready storage backends implementing a unified async `StorageBackend` trait. Remote backends (`SMB`, `SFTP`, `S3`, `WebDAV`) are automatically wrapped in an exponential-backoff retry decorator (`RetryingBackend`) that retries transient network/IO errors while letting permanent auth, config, and integrity errors fail immediately.
 
 ## 1. Local Drives & Removable USB Storage
-- Atomic temporary-file writes (`*.tmp-*` renamed into place) prevent partial chunk corruption on power loss.
-- **USB Auto-Trigger**: Enable `trigger_on_connect` on a Local/USB target so `havend` automatically runs the backup job whenever the drive is attached (throttled to avoid redundant runs).
+- Atomic temporary-file writes prevent partial corruption on power loss.
+- **Drive-Letter-Independent USB Auto-Trigger**: Set `usb_volume_label` to a volume label (e.g. `HAVEN_USB`) or serial number (e.g. `1A2B-3C4D`) and enable `trigger_on_connect`. On Windows, Haven resolves drives via `GetLogicalDrives` + `GetVolumeInformationW`; on Linux it probes `/media/$USER/<label>`, `/run/media/$USER/<label>`, and `/mnt/<label>`.
 
 ## 2. SMB / NAS Network Shares
-- **Windows 11**: Enter a standard UNC path such as `\\nas.local\backups\haven`. Optional username, password, and domain credentials can be attached automatically.
-- **Linux**: Point to a mounted CIFS/SMB path (e.g. `/mnt/nas/haven`).
+- **Windows 11**: Standard UNC path such as `\\nas.local\backups\haven` with optional username, password, and domain.
+- **Linux**: Mounted CIFS/SMB path (e.g. `/mnt/nas/haven`).
 
-## 3. SFTP / SSH
-- Uses the platform's built-in OpenSSH client (preinstalled on Windows 11 and Linux) with `BatchMode=yes` and strict path quoting.
-- Supports custom SSH ports, Ed25519/RSA private key paths (`~/.ssh/id_ed25519`), and SSH agent forwarding.
+## 3. Persistent Pure-Rust SFTP / SSH
+- Built directly on **`russh`** (`ring` crypto backend, zero OpenSSL/libssh2 build dependencies) and **`russh-sftp`**.
+- Reuses a single persistent SSH/SFTP session across uploads, reads, and listings with cached directory creation and automatic single reconnect.
+- Supports both **SSH private keys** (Ed25519, ECDSA, RSA with `best_supported_rsa_hash`) and **password authentication**.
+- Performs atomic uploads via `.tmp` write + `posix_rename` (with SFTP v3 remove+rename fallback).
 
 ## 4. S3-Compatible Object Storage
 - Pure-Rust **AWS Signature Version 4** (`HMAC-SHA256`) implementation with zero heavy SDK overhead.
-- Works with **AWS S3**, **Backblaze B2**, **Cloudflare R2**, **Hetzner Object Storage**, **Wasabi**, and **MinIO**.
-- Toggle `force_path_style` when connecting to self-hosted MinIO or path-style S3 endpoints.
+- Full **`ListObjectsV2` pagination** (`IsTruncated` / `NextContinuationToken`) with alphabetically sorted canonical query strings and XML entity unescaping (safe for repositories with >1,000 objects).
+- Works with **AWS S3**, **Backblaze B2**, **Cloudflare R2**, **Hetzner Object Storage**, **Wasabi**, and **MinIO** (`force_path_style`).
+
+## 5. WebDAV
+- Native HTTPS WebDAV backend for **Nextcloud**, **Hetzner Storage Box**, **Synology NAS**, and **ownCloud** with Basic auth / App-Token support.

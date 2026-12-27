@@ -17,6 +17,7 @@
   <p>
     <a href="docs/README.md">Documentation</a> ·
     <a href="ROADMAP.md">Roadmap</a> ·
+    <a href="docs/implementation-roadmap.md">Technical Spec</a> ·
     <a href="CHANGELOG.md">Changelog</a> ·
     <a href="https://github.com/TomateMozzarella/haven/releases">Downloads (Installer & Portable)</a>
   </p>
@@ -27,7 +28,7 @@
 ## Live Demo
 
 <div align="center">
-  <img src="docs/assets/haven-demo.gif" alt="Haven v0.2 Backup Demo" width="880" />
+  <img src="docs/assets/haven-demo.gif" alt="Haven Backup Demo" width="880" />
 </div>
 
 ---
@@ -37,10 +38,11 @@
 Most backup tools force an uncomfortable trade-off: open-source tools often run in a browser tab with cumbersome updates, while commercial suites are expensive and bloated with antivirus modules.
 
 **Haven** delivers a calm, native, high-speed backup experience built in Rust:
-- **Single Ultra-Light Background Process**: Only one native Rust executable (`havend`, with embedded system tray) runs in the background (**~2–4 MiB RAM**). The desktop UI (`haven-ui`) runs strictly **on demand** and exits completely when closed (**0 MiB RAM**).
+- **Single Ultra-Light Background Process**: Only one native Rust executable (`havend`, with an embedded **dynamic 4-state system tray** and *"Run job now"* menu) runs in the background (**~2–4 MiB RAM**). The desktop UI (`haven-ui`) runs strictly **on demand** and exits completely when closed (**0 MiB RAM**).
 - **Installer & Portable Edition**: Install cleanly with the branded Windows 11 Inno Setup wizard or run **Haven Portable** from any folder/USB drive with zero Registry or `%APPDATA%` changes.
-- **Clean Backend / Frontend Separation**: All clients communicate with `havend` over OS-native local IPC (Windows Named Pipes / Linux Unix Domain Sockets) — no exposed TCP ports, no embedded browser server.
-- **Minimalist Frosted Glass UI**: Calm glass-blue & matte anthracite design in **System / Light / Dark** modes with bilingual **English & German** support and a First-Run Setup Assistant.
+- **Zero-Blocker Multi-GB Performance**: Bounded-RAM streaming **FastCDC** + parallel **rayon** workers + **16 MiB packfile bundling** + SQLite `mtime + size` **fast-skip cache**.
+- **True Disaster Recovery & Acronis-Class Restore**: Re-attach an existing repository on a new PC in seconds, browse snapshots in a **collapsible folder tree**, inspect every **file version timeline**, preview **dry-runs**, and restore directly to the **original location** with preserved timestamps and permissions.
+- **Minimalist Frosted Glass UI**: Calm glass-blue & matte anthracite design in **System / Light / Dark** modes with bilingual **English & German** support, native OS folder/file pickers, and a First-Run Setup Assistant.
 
 ---
 
@@ -56,12 +58,12 @@ Most backup tools force an uncomfortable trade-off: open-source tools often run 
 
 | Category | Capabilities |
 |---|---|
-| **Backup Modes & Speed** | **Incremental-Forever** (FastCDC + BLAKE3 deduplication), **Full**, **Incremental**, and **Differential** modes + adaptive **Zstandard (zstd)** compression (skips already-compressed media). |
-| **Zero-Knowledge Security** | Client-side **AES-256-GCM** or **XChaCha20-Poly1305** authenticated encryption with **Argon2id** key derivation and `ZeroizeOnDrop` key hygiene. |
-| **Storage Targets** | **Local & USB Drives** (auto-backup on USB connect), **SMB / NAS**, **SFTP / SSH**, **S3-Compatible Cloud** (AWS, B2, R2, Hetzner, Wasabi, MinIO), and **WebDAV** (Nextcloud, Hetzner Storage Box, Synology). |
-| **3-2-1 Replication & Reliability** | Optional secondary mirror target (**3-2-1**), Windows **VSS** shadow copies, live **Pause / Resume / Cancel**, bandwidth & battery controls, GFS retention pruning, and full integrity verification (`verify`). |
-| **Notifications & Updates** | Native OS notifications, **Discord / Slack / JSON Webhooks**, **ntfy** push alerts, automatic GitHub Releases update checks, and encrypted/plain settings export & import. |
-| **Desktop Experience** | First-Run Setup Assistant, System/Light/Dark mode, **English & German** UI, analytics dashboard, and 9 subtle `prefers-reduced-motion`-aware micro-interactions. |
+| **Streaming Engine & Speed** | Bounded-memory **StreamCDC**, parallel **rayon** compression/encryption workers, **16 MiB packfiles** (`packs/*.pack` + encrypted `index/*.idx` with legacy chunk fallback), **SQLite fast-skip cache**, and adaptive **Zstandard** compression. |
+| **Backup Strategies & 3-2-1** | True **Incremental-Forever**, **Full**, **Incremental**, and **Differential** chains with periodic `full_every_n_runs`, chain-safe GFS pruning, pack repacking, and UI-configurable **3-2-1 secondary replication**. |
+| **Zero-Knowledge & Credential Security** | Client-side **AES-256-GCM** or **XChaCha20-Poly1305** with **Argon2id** and `ZeroizeOnDrop`. Local secrets sealed via **Windows DPAPI** (`CryptProtectData`) or machine-bound **XChaCha20-Poly1305**. |
+| **Storage Targets & Resilience** | **Local / USB Drives** (volume-label/serial auto-trigger), **SMB / NAS**, **persistent pure-Rust SFTP** (password & SSH key), **S3-Compatible Cloud** (paginated `ListObjectsV2` + SigV4), **WebDAV**, and exponential-backoff retries. |
+| **Disaster Recovery & Restore UX** | **Import Existing Repository**, backup/restore **Dry-Run Previews**, **hierarchical folder tree**, **File Version Timeline**, and **1-click restore to original location** (`mtime` & Unix permissions preserved). |
+| **Power, Maintenance & Alerts** | Native Win32 **battery detection**, metered-network pause, low CPU/I/O priority, **post-backup Sleep/Shutdown**, **time-window bandwidth limits**, **auto-prune**, **sample bit-rot verification**, **SMTP email**, **Webhooks**, **ntfy**, and **SHA-256 verified 1-click updates**. |
 
 ---
 
@@ -69,14 +71,15 @@ Most backup tools force an uncomfortable trade-off: open-source tools often run 
 
 ```text
 [ haven-ui (Tauri v2, on-demand, 0 MiB when closed) ] ──┐
-[ haven (CLI & Recovery)                            ] ──┼── Local IPC (Named Pipe / Unix Socket) ──▶ [ havend (Daemon + Embedded Tray, ~2–4 MiB) ]
+[ haven (CLI & Recovery)                            ] ──┼── Local IPC (Named Pipe / Unix Socket) ──▶ [ havend (Daemon + Dynamic Tray, ~2–4 MiB) ]
                                                                                                                   │
                                                                                                                   ▼
-                                                                                              [ haven-core: FastCDC · BLAKE3 · Zstd · AEAD ]
+                                                                                     [ haven-core: StreamCDC · Packfiles · Fast-Skip · AEAD · Retries ]
                                                                                                                   │
                                                                                             ┌─────────┬───────────┼──────────┬────────┐
                                                                                             ▼         ▼           ▼          ▼        ▼
-                                                                                       Local / USB  SMB/NAS     SFTP      S3 Cloud  WebDAV
+                                                                                       Local / USB  SMB/NAS   Pure-Rust  S3 (v2)   WebDAV
+                                                                                      (Volume ID)               SFTP
 ```
 
 ---
@@ -84,7 +87,7 @@ Most backup tools force an uncomfortable trade-off: open-source tools often run 
 ## Quick Start
 
 ### Download Prebuilt Release
-Grab either the **Windows 11 Installer (`Haven-Setup-x.y.z-x64.exe`)**, **Windows Portable (`Haven-Portable-x.y.z-win64.zip`)**, or **Linux archive** from the [GitHub Releases](https://github.com/TomateMozzarella/haven/releases) page.
+Grab the **Windows 11 Installer (`Haven-Setup-x.y.z-x64.exe`)**, **Windows Portable (`Haven-Portable-x.y.z-win64.zip`)**, **Linux tarball**, and **`SHA256SUMS.txt`** from [GitHub Releases](https://github.com/TomateMozzarella/haven/releases).
 
 ### Build from Source
 
@@ -107,8 +110,9 @@ npm run build
 - [Architecture & Process Separation](docs/architecture.md)
 - [Storage Backends (Local/USB, SMB, SFTP, S3, WebDAV)](docs/storage-backends.md)
 - [Encryption & Repository Security](docs/encryption-and-security.md)
+- [Implementation Roadmap (v0.3 → v1.0)](docs/implementation-roadmap.md)
 - [Building, Packaging & Releasing](docs/building-and-releasing.md)
-- [Roadmap (v0.3, v0.4, v1.0)](ROADMAP.md)
+- [Roadmap Overview](ROADMAP.md)
 - [Changelog](CHANGELOG.md)
 
 ---

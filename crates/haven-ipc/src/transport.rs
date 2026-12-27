@@ -1,8 +1,14 @@
 use anyhow::{anyhow, Context, Result};
 use interprocess::local_socket::{
-    tokio::{prelude::*, Listener, Stream},
-    GenericFilePath, GenericNamespaced, ListenerOptions, Name, ToFsName, ToNsName,
+    tokio::{Listener, Stream},
+    traits::tokio::Stream as _,
+    ListenerOptions, Name,
 };
+#[cfg(target_os = "windows")]
+use interprocess::local_socket::{GenericNamespaced, ToNsName};
+#[cfg(not(target_os = "windows"))]
+use interprocess::local_socket::{GenericFilePath, ToFsName};
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::protocol::{DaemonEvent, IpcRequest, IpcResponse};
@@ -49,17 +55,20 @@ pub fn bind_listener() -> Result<Listener> {
 /// Send a single request to the running `havend` daemon and await its JSON response.
 pub async fn send_request(req: &IpcRequest) -> Result<IpcResponse> {
     let name = ipc_socket_name()?;
-    let stream = Stream::connect(name)
-        .await
-        .context("Could not connect to Haven daemon (is havend running?)")?;
+    let stream = Arc::new(
+        Stream::connect(name)
+            .await
+            .context("Could not connect to Haven daemon (is havend running?)")?,
+    );
 
-    let (read_half, mut write_half) = stream.split();
     let mut payload = serde_json::to_string(req)?;
     payload.push('\n');
-    write_half.write_all(payload.as_bytes()).await?;
-    write_half.flush().await?;
+    let mut writer = Arc::clone(&stream);
+    (&*writer).write_all(payload.as_bytes()).await?;
+    (&*writer).flush().await?;
+    let _ = &mut writer;
 
-    let mut reader = BufReader::new(read_half);
+    let mut reader = BufReader::new(&*stream);
     let mut line = String::new();
     let n = reader.read_line(&mut line).await?;
     if n == 0 {
@@ -75,17 +84,18 @@ where
     F: FnMut(DaemonEvent),
 {
     let name = ipc_socket_name()?;
-    let stream = Stream::connect(name)
-        .await
-        .context("Could not subscribe to Haven daemon events")?;
-    let (read_half, mut write_half) = stream.split();
+    let stream = Arc::new(
+        Stream::connect(name)
+            .await
+            .context("Could not subscribe to Haven daemon events")?,
+    );
 
     let mut payload = serde_json::to_string(&IpcRequest::SubscribeEvents)?;
     payload.push('\n');
-    write_half.write_all(payload.as_bytes()).await?;
-    write_half.flush().await?;
+    (&*stream).write_all(payload.as_bytes()).await?;
+    (&*stream).flush().await?;
 
-    let mut reader = BufReader::new(read_half);
+    let mut reader = BufReader::new(&*stream);
     let mut line = String::new();
     loop {
         line.clear();

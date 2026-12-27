@@ -22,6 +22,10 @@ enum Commands {
     Jobs,
     /// Trigger an immediate backup for a job ID
     Run { job_id: String },
+    /// Preview what a backup would upload or skip without writing anything
+    DryRun { job_id: String },
+    /// Sync snapshot metadata from remote/local storage into the local cache
+    SyncSnapshots { job_id: String },
     /// Pause an active backup
     Pause { job_id: String },
     /// Resume a paused backup
@@ -30,16 +34,25 @@ enum Commands {
     Cancel { job_id: String },
     /// List snapshots (optionally filtered by job ID)
     Snapshots { job_id: Option<String> },
-    /// Restore a snapshot to a target folder
+    /// Restore a snapshot to a target folder or original source location
     Restore {
         job_id: String,
         snapshot_id: String,
+        #[arg(default_value = "")]
         destination: String,
+        #[arg(long)]
+        original: bool,
     },
-    /// Verify repository integrity
-    Verify { job_id: String },
+    /// Verify repository integrity (optionally pass --sample 1..=100 for random sampling)
+    Verify {
+        job_id: String,
+        #[arg(long)]
+        sample: Option<u8>,
+    },
     /// Prune old snapshots according to GFS retention policy
     Prune { job_id: String },
+    /// Send a test notification (desktop | webhook | ntfy | smtp)
+    TestNotify { channel: String },
     /// Show aggregated backup statistics
     Stats,
     /// Check GitHub Releases for a newer Haven version
@@ -55,6 +68,8 @@ async fn main() -> Result<()> {
         Commands::Status => IpcRequest::DaemonStatus,
         Commands::Jobs => IpcRequest::ListJobs,
         Commands::Run { job_id } => IpcRequest::RunBackup { job_id },
+        Commands::DryRun { job_id } => IpcRequest::DryRunBackup { job_id },
+        Commands::SyncSnapshots { job_id } => IpcRequest::SyncRepoSnapshots { job_id },
         Commands::Pause { job_id } => IpcRequest::PauseJob { job_id },
         Commands::Resume { job_id } => IpcRequest::ResumeJob { job_id },
         Commands::Cancel { job_id } => IpcRequest::CancelJob { job_id },
@@ -63,15 +78,21 @@ async fn main() -> Result<()> {
             job_id,
             snapshot_id,
             destination,
+            original,
         } => IpcRequest::Restore(RestoreRequest {
             job_id,
             snapshot_id,
             paths: vec![],
             destination,
             conflict: ConflictStrategy::Rename,
+            restore_to_original: original,
         }),
-        Commands::Verify { job_id } => IpcRequest::VerifyJob { job_id },
+        Commands::Verify { job_id, sample } => IpcRequest::VerifyJob {
+            job_id,
+            sample_percent: sample,
+        },
         Commands::Prune { job_id } => IpcRequest::PruneJob { job_id },
+        Commands::TestNotify { channel } => IpcRequest::TestNotification { channel },
         Commands::Stats => IpcRequest::GetStats,
         Commands::CheckUpdates => IpcRequest::CheckUpdates,
         Commands::StopDaemon => IpcRequest::Shutdown,

@@ -1,5 +1,6 @@
 use haven_core::model::{
-    AppSettings, BackupJob, BackupProgress, RestoreRequest, RunStatus, StorageTarget, UpdateInfo,
+    AppSettings, BackupJob, BackupProgress, ImportRepositoryRequest, RestoreRequest, RunStatus,
+    StorageTarget, UpdateInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,7 @@ pub struct DaemonStatusInfo {
     pub update_info: Option<UpdateInfo>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum IpcRequest {
@@ -25,8 +27,15 @@ pub enum IpcRequest {
     DeleteJob {
         job_id: String,
     },
+    ImportRepository(ImportRepositoryRequest),
+    SyncRepoSnapshots {
+        job_id: String,
+    },
     TestTarget(StorageTarget),
     RunBackup {
+        job_id: String,
+    },
+    DryRunBackup {
         job_id: String,
     },
     PauseJob {
@@ -47,13 +56,20 @@ pub enum IpcRequest {
         job_id: String,
         snapshot_id: String,
     },
+    ListFileVersions {
+        job_id: String,
+        rel_path: String,
+    },
     DeleteSnapshot {
         job_id: String,
         snapshot_id: String,
     },
+    DryRunRestore(RestoreRequest),
     Restore(RestoreRequest),
     VerifyJob {
         job_id: String,
+        #[serde(default)]
+        sample_percent: Option<u8>,
     },
     PruneJob {
         job_id: String,
@@ -65,6 +81,9 @@ pub enum IpcRequest {
     },
     GetSettings,
     SaveSettings(AppSettings),
+    TestNotification {
+        channel: String,
+    },
     ExportSettings {
         include_secrets: bool,
         passphrase: Option<String>,
@@ -74,6 +93,7 @@ pub enum IpcRequest {
         passphrase: Option<String>,
     },
     CheckUpdates,
+    InstallUpdate,
     ExportDiagnostics,
     SubscribeEvents,
     Shutdown,

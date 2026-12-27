@@ -1,6 +1,8 @@
 # Haven Roadmap
 
-Haven aims to combine the zero-knowledge reliability and deduplication of **Duplicati** with the calm, native desktop ergonomics of **Acronis True Image** — without browser UIs, bloatware, or subscriptions.
+Haven combines the zero-knowledge reliability and deduplication strength of **Duplicati** with the calm, native desktop ergonomics of **Acronis True Image** — without browser UIs, bloatware, or subscriptions.
+
+For deep architectural specifications (crates, OS APIs, storage formats, IPC schemas, edge cases, and testing strategies) for every milestone, see [docs/implementation-roadmap.md](docs/implementation-roadmap.md).
 
 ---
 
@@ -14,34 +16,83 @@ Haven aims to combine the zero-knowledge reliability and deduplication of **Dupl
 
 ---
 
-## v0.2.0 — Polished UX, Portable Mode & Extended Backends *(Current Release)*
+## v0.2.0 — Polished UX, Portable Mode & Extended Backends *(Released)*
 - **Unified Single Background Process**: Merged system tray into `havend.exe` (~2–4 MiB RAM) with embedded Windows `.ico` icons for all binaries
 - **Portable Edition (`Haven-Portable-win64.zip`)**: Zero Registry / `%APPDATA%` writes when `portable.flag` is present
 - **Synvero-Inspired Frosted Glass UI**: Calm glass-blue & matte anthracite sidebar layout, **System / Light / Dark** theme, bilingual **DE / EN**, and **First-Run Setup Assistant**
-- **Backup Modes**: Explicit **Full**, **Incremental**, **Differential**, and **Incremental-Forever** strategies
 - **WebDAV Storage Backend**: Nextcloud, Hetzner Storage Box, Synology NAS, ownCloud
-- **3-2-1 Backup Replication**: Optional automatic mirroring of snapshots to a secondary offsite target
 - **External Notifications**: **Discord / Slack / Generic JSON Webhooks** & **ntfy** push alerts
+- **3-2-1 Replication Backend Foundation**: Initial secondary target mirroring inside `haven-core`
 
 ---
 
-## v0.3.0 — Cloud OAuth, Email Reports & Smart Scheduling *(Planned)*
-- **Cloud Storage Backends**: OneDrive, Google Drive, Dropbox (OAuth2 device flow)
-- **Email (SMTP) Reports**: HTML/plain-text summaries on completion or failure
-- **Time-Window Bandwidth Throttling**: Different speed limits during daytime vs. night hours
-- **In-App File Version Diff & Timeline Slider**: Compare file versions across snapshots visually
-- **Interactive Native Folder & File Picker**: Browse local/network folders directly inside the Job Wizard
+## v0.3.0 — Rock-Solid Engine, Security, Recovery & Windows UX *(Current Release)*
+Delivers **all Category A daily-driver priorities** and resolves every gap surfaced by the v0.2.0 audit:
+
+- [x] **Streaming Engine + Parallel Workers + Fast-Skip Cache**
+  - Bounded-RAM `fastcdc::v2020::StreamCDC` + `TeeHashReader` (multi-GB files no longer loaded into RAM)
+  - Bounded `rayon` parallel compression/encryption pool honoring `max_threads`
+  - SQLite `file_cache` (`mtime + size` fast-skip) skipping unchanged files in milliseconds
+  - Streaming chunk-by-chunk restore with incremental BLAKE3 verification and atomic temp-file rename
+- [x] **Packfile Bundling, S3 Pagination, Persistent Pure-Rust SFTP & Retry/Resume**
+  - 16 MiB packfiles (`packs/<id>.pack` + encrypted `index/<id>.idx`) with seamless read fallback for legacy `chunks/<ab>/<hash>`
+  - Full S3 `ListObjectsV2` pagination (`IsTruncated` / `NextContinuationToken`) with SigV4 sorted canonical queries & XML entity unescaping
+  - Persistent pure-Rust SFTP client (`russh` + `russh-sftp`) supporting password & SSH key auth on a reused session
+  - Exponential-backoff `RetryingBackend` decorator for transient network failures + natural dedup resume after interrupted runs
+- [x] **Real Backup Modes & 3-2-1 Replication UI**
+  - True `Full`, `Incremental`, `Differential`, and `IncrementalForever` chains with `parent_snapshot_id`, `base_full_snapshot_id`, and periodic `full_every_n_runs`
+  - Full **3-2-1 Secondary Offsite Replication Target** configuration & connection test inside `JobEditorModal`
+- [x] **Disaster Recovery & Dry-Run Preview**
+  - Import/re-attach an existing repository on a new PC (`ImportRepository` + `SyncRepoSnapshots`)
+  - Backup & Restore **Dry-Run Preview** before committing any writes or overwrites
+- [x] **Acronis-Class Restore UX**
+  - Hierarchical collapsible **Folder Tree** (`SnapshotTree`) instead of a flat file list
+  - **File Version Timeline** (`FileVersionsModal`) comparing a single file across all snapshots
+  - **1-Click Restore to Original Location** (`source_roots` mapping) with `mtime` and Unix permission restoration
+- [x] **Automatic Maintenance**
+  - Per-job **Auto-Prune** directly after backup (chain-safe baseline protection + packfile garbage collection / repacking)
+  - Configurable **Sample Bit-Rot Verification** (`verify_sample_percent`) after backups or via CLI/UI
+- [x] **Windows Power, Priority, Bandwidth Windows & USB Volume ID**
+  - Native Win32 battery detection (`GetSystemPowerStatus`), metered-connection pause, and low CPU/I/O priority (`SetPriorityClass` / `setpriority`)
+  - Post-backup power actions (**Sleep** / **Shutdown**)
+  - Time-window bandwidth limits (day vs. night speed cap, wrap-around safe)
+  - Drive-letter-independent USB detection via Win32 `GetLogicalDrives` + `GetVolumeInformationW` (volume label or serial)
+- [x] **Credential Security & 1-Click In-App Updates**
+  - Local secrets sealed with **Windows DPAPI** (`CryptProtectData`) or machine-bound **XChaCha20-Poly1305** on Linux/Portable (seamless legacy plaintext auto-migration)
+  - SHA-256 verified 1-click self-updater in `havend` using release `SHA256SUMS.txt` (silent Inno Setup upgrade or detached Portable ZIP swap)
+- [x] **SMTP Email Reports & Test Notifications**
+  - Async **SMTP** report delivery via `lettre` (`tokio1-rustls-tls`, STARTTLS/TLS)
+  - **Send Test Notification** buttons for Desktop, Webhook, ntfy, and SMTP
+- [x] **Native OS Picker, Dynamic 4-State Tray & Complete DE/EN UI**
+  - Native folder & file pickers (`tauri-plugin-dialog`) across source, target, SSH key, and restore fields
+  - Dynamic tray icon & tooltip (`idle` / `active` / `error` / `update`) + **"Run Job Now"** submenu on Windows & Linux
+  - 100% bilingual `JobEditorModal` (DE / EN)
 
 ---
 
-## v0.4.0 — System & Volume Protection *(Planned)*
-- **Volume & Disk Image Backup**: Sector-level NTFS/EXT4/FAT32 partition backup with FastCDC deduplication (similar to Acronis & Duplicati 2.4)
-- **Live Restore & Mountable Snapshots**: Browse encrypted snapshots as a read-only virtual drive (WinFsp / FUSE)
-- **Bootable Recovery Media Builder**: Create a minimal rescue USB image for bare-metal restores
+## v0.4.0 — Power-User, Cloud Diversity & Analytics *(Planned — Category B)*
+- [ ] **Cloud Provider Ecosystem**: Native OAuth2/API backends for **OneDrive**, **Google Drive**, **Dropbox**, **FTP/FTPS**, **Azure Blob**, and **GCS** — plus optional **`rclone` bridge backend** (unlocking 70+ providers immediately)
+- [ ] **Mountable Encrypted Snapshots**: Mount snapshots read-only as a virtual drive (**WinFsp** on Windows / **FUSE3** on Linux) to browse directly in Explorer/Files
+- [ ] **Anomaly / Ransomware Early Warning & Immutable Backups**: Change-rate/rename-ratio detector that halts auto-prune and alerts on mass encryption events, plus **S3 Object Lock** & **Append-Only** repository mode
+- [ ] **Advanced Filters & Metadata**: Max file size, regex patterns, hidden/system attribute filters, symlink strategy (follow vs. store-link), and excluded-file preview
+- [ ] **30-Day Time-Series Analytics Charts**: Interactive storage growth, throughput trend, duration, and deduplication ratio graphs
+
+---
+
+## v0.5.0 — Continuous Data Protection *(Planned — Category C1)*
+- [ ] **CDP / Nonstop Backup**: Real-time filesystem watcher (`notify` crate + Windows NTFS **USN Change Journal**)
+- [ ] Debounced micro-snapshot writer with lock-free journal cursor checkpointing and configurable retention compaction
+
+---
+
+## v0.6.0 — Bare-Metal Imaging, Cloning & Rescue Media *(Planned — Category C2)*
+- [ ] **Full Disk & Partition Imaging**: Sector-level raw volume backups (`\\.\GLOBALROOT\Device\HarddiskVolumeShadowCopyN` on Windows / block & LVM snapshots on Linux) streamed through FastCDC deduplication
+- [ ] **Disk Cloning**: Direct partition/disk resize & clone workflow with GPT/MBR verification
+- [ ] **Bootable Rescue USB Builder**: Minimal WinPE / Linux recovery ISO & USB creator capable of unlocking Haven repositories offline
 
 ---
 
 ## v1.0.0 — Production Hardening *(Planned)*
-- Cryptographically signed Windows installers & Tauri Ed25519 in-app delta updates
-- Package manager distribution: **WinGet**, **Scoop**, **Flatpak**, **AUR**, `.deb` / `.rpm`
-- Independent security & repository-format specification audit
+- [ ] Code-signed Windows installers (**Authenticode**) and Ed25519-signed Tauri delta manifests
+- [ ] Package manager distribution: **WinGet**, **Scoop**, **Flatpak**, **AUR**, `.deb` / `.rpm`
+- [ ] Formal repository-format specification freeze & independent cryptographic audit

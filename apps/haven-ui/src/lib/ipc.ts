@@ -5,6 +5,10 @@ import type {
   ConflictStrategy,
   DaemonStatusInfo,
   DashboardStats,
+  DryRunBackupReport,
+  DryRunRestoreReport,
+  FileVersionEntry,
+  ImportRepositoryRequest,
   LogEntry,
   Snapshot,
   SnapshotSummary,
@@ -45,8 +49,13 @@ export const havenApi = {
   listJobs: () => rawInvoke<BackupJob[]>("list_jobs"),
   upsertJob: (job: BackupJob) => rawInvoke<BackupJob>("upsert_job", job),
   deleteJob: (job_id: string) => rawInvoke<boolean>("delete_job", { job_id }),
+  importRepository: (req: ImportRepositoryRequest) =>
+    rawInvoke<{ job: BackupJob; snapshots_imported: number }>("import_repository", req),
+  syncRepoSnapshots: (job_id: string) =>
+    rawInvoke<{ snapshots_synced: number }>("sync_repo_snapshots", { job_id }),
   testTarget: (target: StorageTarget) => rawInvoke<string>("test_target", target),
   runBackup: (job_id: string) => rawInvoke<{ run_id: string }>("run_backup", { job_id }),
+  dryRunBackup: (job_id: string) => rawInvoke<DryRunBackupReport>("dry_run_backup", { job_id }),
   pauseJob: (job_id: string) => rawInvoke<boolean>("pause_job", { job_id }),
   resumeJob: (job_id: string) => rawInvoke<boolean>("resume_job", { job_id }),
   cancelJob: (job_id: string) => rawInvoke<boolean>("cancel_job", { job_id }),
@@ -54,22 +63,41 @@ export const havenApi = {
     rawInvoke<SnapshotSummary[]>("list_snapshots", { job_id: job_id ?? null }),
   inspectSnapshot: (job_id: string, snapshot_id: string) =>
     rawInvoke<Snapshot>("inspect_snapshot", { job_id, snapshot_id }),
+  listFileVersions: (job_id: string, rel_path: string) =>
+    rawInvoke<FileVersionEntry[]>("list_file_versions", { job_id, rel_path }),
   deleteSnapshot: (job_id: string, snapshot_id: string) =>
     rawInvoke<boolean>("delete_snapshot", { job_id, snapshot_id }),
+  dryRunRestore: (req: {
+    job_id: string;
+    snapshot_id: string;
+    paths: string[];
+    destination: string;
+    conflict: ConflictStrategy;
+    restore_to_original?: boolean;
+  }) =>
+    rawInvoke<DryRunRestoreReport>("dry_run_restore", {
+      ...req,
+      restore_to_original: req.restore_to_original ?? false,
+    }),
   restore: (req: {
     job_id: string;
     snapshot_id: string;
     paths: string[];
     destination: string;
     conflict: ConflictStrategy;
-  }) => rawInvoke<{ restored_files: number }>("restore", req),
-  verifyJob: (job_id: string) =>
+    restore_to_original?: boolean;
+  }) =>
+    rawInvoke<{ restored_files: number }>("restore", {
+      ...req,
+      restore_to_original: req.restore_to_original ?? false,
+    }),
+  verifyJob: (job_id: string, sample_percent?: number) =>
     rawInvoke<{
       ok: boolean;
       snapshots_checked: number;
       chunks_checked: number;
       duration_ms: number;
-    }>("verify_job", { job_id }),
+    }>("verify_job", { job_id, sample_percent: sample_percent ?? null }),
   pruneJob: (job_id: string) =>
     rawInvoke<{
       snapshots_removed: number;
@@ -81,6 +109,8 @@ export const havenApi = {
     rawInvoke<LogEntry[]>("list_logs", { limit, job_id: job_id ?? null }),
   getSettings: () => rawInvoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => rawInvoke<AppSettings>("save_settings", settings),
+  testNotification: (channel: "desktop" | "webhook" | "ntfy" | "smtp") =>
+    rawInvoke<string>("test_notification", { channel }),
   exportSettings: (include_secrets: boolean, passphrase?: string) =>
     rawInvoke<{ payload_b64: string; encrypted: boolean }>("export_settings", {
       include_secrets,
@@ -92,6 +122,7 @@ export const havenApi = {
       passphrase: passphrase || null,
     }),
   checkUpdates: () => rawInvoke<UpdateInfo>("check_updates"),
+  installUpdate: () => rawInvoke<{ message: string; started: boolean }>("install_update"),
   exportDiagnostics: () => rawInvoke<Record<string, unknown>>("export_diagnostics"),
   openExternal: async (url: string) => {
     if (isTauriRuntime()) {
@@ -131,6 +162,16 @@ let mockSettings: AppSettings = {
   webhook_url: "",
   ntfy_url: "https://ntfy.sh",
   ntfy_topic: "",
+  smtp: {
+    enabled: false,
+    host: "",
+    port: 587,
+    username: "",
+    password: "",
+    from: "",
+    to: "",
+    starttls: true,
+  },
   default_bandwidth_limit_kib_s: 0,
   log_retention_days: 30,
 };
@@ -143,6 +184,9 @@ let mockJobs: BackupJob[] = [
     sources: ["C:\\Users\\Tom\\Documents", "C:\\Users\\Tom\\Projects"],
     target: { kind: "smb", share_path: "\\\\nas.local\\backups\\haven-docs" },
     backup_mode: "incremental_forever",
+    full_every_n_runs: 0,
+    auto_prune_after_backup: true,
+    verify_sample_percent: 5,
     replication_target: null,
     encryption_enabled: true,
     cipher: "aes256_gcm",
@@ -154,12 +198,18 @@ let mockJobs: BackupJob[] = [
     filter_presets: ["system_temp", "dev_caches"],
     performance: {
       max_bandwidth_kib_s: 0,
+      bandwidth_window_enabled: false,
+      bandwidth_window_start_hour: 8,
+      bandwidth_window_end_hour: 22,
+      bandwidth_window_limit_kib_s: 5120,
       max_threads: 0,
       compression_level: 3,
       adaptive_compression: true,
       pause_on_battery: true,
+      pause_on_metered: false,
       low_io_priority: true,
       use_vss: true,
+      post_backup_action: "none",
     },
     hooks: { abort_on_pre_failure: false },
     created_at: new Date(Date.now() - 86400_000 * 14).toISOString(),
@@ -179,6 +229,9 @@ let mockJobs: BackupJob[] = [
       trigger_on_connect: true,
     },
     backup_mode: "differential",
+    full_every_n_runs: 10,
+    auto_prune_after_backup: false,
+    verify_sample_percent: 5,
     replication_target: null,
     encryption_enabled: true,
     cipher: "x_cha_cha20_poly1305",
@@ -190,12 +243,18 @@ let mockJobs: BackupJob[] = [
     filter_presets: ["os_junk"],
     performance: {
       max_bandwidth_kib_s: 0,
+      bandwidth_window_enabled: false,
+      bandwidth_window_start_hour: 8,
+      bandwidth_window_end_hour: 22,
+      bandwidth_window_limit_kib_s: 0,
       max_threads: 4,
       compression_level: 3,
       adaptive_compression: true,
       pause_on_battery: true,
+      pause_on_metered: false,
       low_io_priority: true,
       use_vss: true,
+      post_backup_action: "none",
     },
     hooks: { abort_on_pre_failure: false },
     created_at: new Date(Date.now() - 86400_000 * 30).toISOString(),
@@ -212,6 +271,11 @@ let mockSnapshots: SnapshotSummary[] = [
     job_name: "Dokumente & Projekte → NAS",
     hostname: "WIN11-WORKSTATION",
     created_at: new Date(Date.now() - 3600_000 * 4).toISOString(),
+    backup_mode: "incremental_forever",
+    source_roots: {
+      Documents: "C:\\Users\\Tom\\Documents",
+      Projects: "C:\\Users\\Tom\\Projects",
+    },
     total_files: 14820,
     total_bytes: 18_420_000_000,
     stored_bytes: 4_120_000_000,
@@ -225,6 +289,8 @@ let mockSnapshots: SnapshotSummary[] = [
     job_name: "Fotos & RAW-Archiv → USB-Platte",
     hostname: "WIN11-WORKSTATION",
     created_at: new Date(Date.now() - 86400_000 * 2).toISOString(),
+    backup_mode: "differential",
+    source_roots: { Photos: "D:\\Photos" },
     total_files: 6412,
     total_bytes: 64_800_000_000,
     stored_bytes: 41_200_000_000,
@@ -235,11 +301,11 @@ let mockSnapshots: SnapshotSummary[] = [
 ];
 
 async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
-  await new Promise((r) => setTimeout(r, 120));
+  await new Promise((r) => setTimeout(r, 100));
   switch (method) {
     case "daemon_status":
       return {
-        version: "0.1.0",
+        version: "0.3.0",
         platform: "windows-x86_64 (Preview)",
         uptime_seconds: 14820,
         memory_bytes: 11_400_000,
@@ -262,10 +328,37 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
       mockJobs = mockJobs.filter((j) => j.id !== job_id);
       return true as T;
     }
+    case "import_repository": {
+      const req = params as ImportRepositoryRequest;
+      const imported: BackupJob = {
+        ...mockJobs[0],
+        id: crypto.randomUUID(),
+        name: req.name,
+        enabled: false,
+        sources: [],
+        target: req.target,
+        encryption_enabled: req.encryption_enabled,
+        cipher: req.cipher,
+      };
+      mockJobs = [imported, ...mockJobs];
+      return { job: imported, snapshots_imported: 2 } as T;
+    }
+    case "sync_repo_snapshots":
+      return { snapshots_synced: mockSnapshots.length } as T;
     case "test_target":
-      return "Verbindung erfolgreich getestet (Preview-Modus)" as T;
+      return "Connection verified (preview mode)" as T;
     case "run_backup":
       return { run_id: crypto.randomUUID() } as T;
+    case "dry_run_backup":
+      return {
+        total_files: 14820,
+        files_to_upload: 42,
+        files_skipped_cached: 14778,
+        total_bytes: 18_420_000_000,
+        estimated_read_bytes: 128_000_000,
+        excluded_count: 312,
+        sample_files: ["Documents/Report_2026.pdf", "Projects/haven/src/main.rs"],
+      } as T;
     case "list_snapshots":
       return [...mockSnapshots] as T;
     case "inspect_snapshot": {
@@ -282,17 +375,36 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
         ],
       } as T;
     }
+    case "list_file_versions":
+      return [
+        { snapshot_id: "snap-a1b2c3d4", created_at: new Date(Date.now() - 3600_000 * 4).toISOString(), backup_mode: "incremental_forever", size: 2_410_000, modified_unix: 1735200000, file_hash: "a91f3b2c" },
+        { snapshot_id: "snap-e5f6g7h8", created_at: new Date(Date.now() - 86400_000 * 2).toISOString(), backup_mode: "differential", size: 2_380_000, modified_unix: 1735000000, file_hash: "77d1c0ef" },
+      ] as T;
     case "delete_snapshot": {
       const { snapshot_id } = params as { snapshot_id: string };
       mockSnapshots = mockSnapshots.filter((s) => s.id !== snapshot_id);
       return true as T;
     }
+    case "dry_run_restore":
+      return {
+        total_files: 4,
+        total_bytes: 3_546_040,
+        conflicts_existing: 1,
+        destination_preview: (params as { destination: string; restore_to_original?: boolean }).restore_to_original
+          ? "C:\\Users\\Tom\\Documents, C:\\Users\\Tom\\Projects"
+          : (params as { destination: string }).destination,
+        sample_files: ["Documents/Steuer_2026.pdf", "Projects/haven/Cargo.toml"],
+      } as T;
     case "restore":
       return { restored_files: 4 } as T;
     case "verify_job":
       return { ok: true, snapshots_checked: 2, chunks_checked: 1840, duration_ms: 420 } as T;
     case "prune_job":
       return { snapshots_removed: 1, snapshots_kept: 2, bytes_reclaimed: 480_000_000 } as T;
+    case "test_notification":
+      return `Test notification dispatched via ${(params as { channel: string }).channel} (preview)` as T;
+    case "install_update":
+      return { message: "Preview mode: no installer launched.", started: false } as T;
     case "get_stats":
       return {
         total_jobs: mockJobs.length,
@@ -321,7 +433,7 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
             bytes_stored: 420_000_000,
             throughput_bps: 210_000_000,
             snapshot_id: "snap-a1b2c3d4",
-            message: "Inkrementelles Backup erfolgreich (98.9% dedupliziert)",
+            message: "Incremental backup succeeded (98.9% deduplicated)",
           },
         ],
         storage_by_job: {
@@ -331,9 +443,9 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
       } as T;
     case "list_logs":
       return [
-        { id: 3, timestamp: new Date(Date.now() - 3600_000 * 4).toISOString(), level: "info", job_id: "job-docs-nas", message: "Backup abgeschlossen: 14.820 Dateien, 184 neue Blöcke verschlüsselt gespeichert" },
-        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.1.0 bereit (IPC Named Pipe aktiv, RAM: 10.9 MiB)" },
-        { id: 1, timestamp: new Date(Date.now() - 86400_000).toISOString(), level: "info", job_id: "job-photos-usb", message: "USB-Laufwerk 'HAVEN_USB' erkannt — Auto-Backup gestartet" },
+        { id: 3, timestamp: new Date(Date.now() - 3600_000 * 4).toISOString(), level: "info", job_id: "job-docs-nas", message: "Backup completed: 14,820 files (184 new chunks packed & encrypted)" },
+        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.3.0 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
+        { id: 1, timestamp: new Date(Date.now() - 86400_000).toISOString(), level: "info", job_id: "job-photos-usb", message: "USB volume 'HAVEN_USB' detected — auto-backup started" },
       ] as T;
     case "get_settings":
       return { ...mockSettings } as T;
@@ -349,14 +461,14 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
       return { imported_jobs: mockJobs.length } as T;
     case "check_updates":
       return {
-        current_version: "0.1.0",
-        latest_version: "0.1.0",
+        current_version: "0.3.0",
+        latest_version: "0.3.0",
         update_available: false,
         release_url: "https://github.com/TomateMozzarella/haven/releases",
-        release_notes: "Du nutzt bereits die aktuellste Version von Haven.",
+        release_notes: "You are running the latest version of Haven.",
       } as T;
     case "export_diagnostics":
-      return { generated_at: new Date().toISOString(), version: "0.1.0", mode: "preview" } as T;
+      return { generated_at: new Date().toISOString(), version: "0.3.0", mode: "preview" } as T;
     default:
       return null as T;
   }

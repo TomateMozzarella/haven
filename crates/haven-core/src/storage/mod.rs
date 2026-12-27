@@ -1,4 +1,5 @@
 pub mod local;
+pub mod retry;
 pub mod s3;
 pub mod sftp;
 pub mod smb;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 
 use crate::error::Result;
 use crate::model::StorageTarget;
+use crate::platform::resolve_usb_target_path;
 
 /// Uniform async storage backend interface for Local/USB, SMB/NAS, SFTP, S3, and WebDAV targets.
 #[async_trait]
@@ -23,18 +25,30 @@ pub trait StorageBackend: Send + Sync {
 
 pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>> {
     match target {
-        StorageTarget::Local { path, .. } => Ok(Arc::new(local::LocalBackend::new(path)?)),
+        StorageTarget::Local {
+            path,
+            usb_volume_label,
+            ..
+        } => {
+            let resolved = resolve_usb_target_path(path, usb_volume_label.as_deref())
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.clone());
+            Ok(Arc::new(local::LocalBackend::new(resolved)?))
+        }
         StorageTarget::Smb {
             share_path,
             username,
             password,
             domain,
-        } => Ok(Arc::new(smb::SmbBackend::new(
-            share_path,
-            username.clone(),
-            password.clone(),
-            domain.clone(),
-        )?)),
+        } => Ok(Arc::new(retry::RetryingBackend::new(
+            Arc::new(smb::SmbBackend::new(
+                share_path,
+                username.clone(),
+                password.clone(),
+                domain.clone(),
+            )?),
+            3,
+        ))),
         StorageTarget::Sftp {
             host,
             port,
@@ -42,14 +56,17 @@ pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>>
             password,
             private_key_path,
             remote_path,
-        } => Ok(Arc::new(sftp::SftpBackend::new(
-            host,
-            *port,
-            username,
-            password.clone(),
-            private_key_path.clone(),
-            remote_path,
-        )?)),
+        } => Ok(Arc::new(retry::RetryingBackend::new(
+            Arc::new(sftp::SftpBackend::new(
+                host,
+                *port,
+                username,
+                password.clone(),
+                private_key_path.clone(),
+                remote_path,
+            )?),
+            3,
+        ))),
         StorageTarget::S3 {
             endpoint,
             region,
@@ -58,23 +75,29 @@ pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>>
             access_key_id,
             secret_access_key,
             force_path_style,
-        } => Ok(Arc::new(s3::S3Backend::new(
-            endpoint,
-            region,
-            bucket,
-            prefix,
-            access_key_id,
-            secret_access_key,
-            *force_path_style,
-        )?)),
+        } => Ok(Arc::new(retry::RetryingBackend::new(
+            Arc::new(s3::S3Backend::new(
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                access_key_id,
+                secret_access_key,
+                *force_path_style,
+            )?),
+            3,
+        ))),
         StorageTarget::WebDav {
             url,
             username,
             password,
-        } => Ok(Arc::new(webdav::WebDavBackend::new(
-            url,
-            username.clone(),
-            password.clone(),
-        )?)),
+        } => Ok(Arc::new(retry::RetryingBackend::new(
+            Arc::new(webdav::WebDavBackend::new(
+                url,
+                username.clone(),
+                password.clone(),
+            )?),
+            3,
+        ))),
     }
 }

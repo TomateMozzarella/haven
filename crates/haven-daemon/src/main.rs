@@ -11,14 +11,18 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Utc;
 use haven_core::db::HavenDb;
 use haven_core::engine::{
-    delete_snapshot, list_repo_snapshots, load_snapshot, prune_repository, restore_snapshot,
-    run_backup, verify_repository, RunControl,
+    delete_snapshot, dry_run_backup, dry_run_restore, inspect_existing_repo, list_file_versions,
+    list_repo_snapshots, load_snapshot, prune_repository, restore_snapshot,
+    run_backup_with_context, verify_repository_sample, BackupContext, RunControl,
 };
-use haven_core::model::{RunRecord, RunStatus, UpdateInfo};
+use haven_core::model::{BackupJob, PostBackupAction, RunRecord, RunStatus, UpdateInfo};
+use haven_core::platform::trigger_post_backup_power_action;
 use haven_core::storage::create_backend;
 use haven_core::{default_db_path, APP_VERSION};
-use haven_ipc::{bind_listener, cleanup_stale_socket, DaemonEvent, DaemonStatusInfo, IpcRequest, IpcResponse};
-use interprocess::local_socket::tokio::prelude::*;
+use haven_ipc::{
+    bind_listener, cleanup_stale_socket, DaemonEvent, DaemonStatusInfo, IpcRequest, IpcResponse,
+};
+use interprocess::local_socket::traits::tokio::Listener as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,6 +30,7 @@ use sysinfo::{Pid, ProcessesToUpdate, System};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, Notify};
 use tracing::{error, info, warn};
+use tray::{TrayBridge, TrayVisualState};
 use uuid::Uuid;
 
 struct DaemonState {
@@ -34,20 +39,54 @@ struct DaemonState {
     active_runs: Mutex<HashMap<String, Arc<RunControl>>>,
     latest_update: Mutex<Option<UpdateInfo>>,
     events_tx: broadcast::Sender<DaemonEvent>,
+    tray_bridge: Arc<TrayBridge>,
     shutdown: Arc<Notify>,
 }
 
 impl DaemonState {
     fn new(db: HavenDb) -> Arc<Self> {
         let (events_tx, _) = broadcast::channel(256);
-        Arc::new(Self {
+        let tray_bridge = TrayBridge::new();
+        let state = Arc::new(Self {
             db,
             started_at: Instant::now(),
             active_runs: Mutex::new(HashMap::new()),
             latest_update: Mutex::new(None),
             events_tx,
+            tray_bridge,
             shutdown: Arc::new(Notify::new()),
-        })
+        });
+        state.refresh_tray_jobs();
+        state
+    }
+
+    fn refresh_tray_jobs(&self) {
+        if let Ok(jobs) = self.db.list_jobs() {
+            let list: Vec<(String, String)> = jobs
+                .into_iter()
+                .map(|j| (j.id, j.name))
+                .collect();
+            self.tray_bridge.set_jobs(list);
+        }
+    }
+
+    fn sync_idle_tray_state(&self, last_failed: bool) {
+        let has_active = !self.active_runs.lock().unwrap().is_empty();
+        if has_active {
+            return;
+        }
+        if last_failed {
+            self.tray_bridge.set_state(TrayVisualState::Error);
+            return;
+        }
+        if let Some(ref upd) = *self.latest_update.lock().unwrap() {
+            if upd.update_available {
+                self.tray_bridge
+                    .set_state(TrayVisualState::Update(upd.latest_version.clone()));
+                return;
+            }
+        }
+        self.tray_bridge.set_state(TrayVisualState::Idle);
     }
 
     fn spawn_backup(self: &Arc<Self>, job_id: String) -> Result<String> {
@@ -64,6 +103,7 @@ impl DaemonState {
             let mut runs = self.active_runs.lock().unwrap();
             runs.insert(job_id.clone(), control.clone());
         }
+        self.tray_bridge.set_state(TrayVisualState::Active(0));
 
         let state = Arc::clone(self);
         let run_id = Uuid::new_v4().to_string();
@@ -72,19 +112,39 @@ impl DaemonState {
         tokio::spawn(async move {
             let started = Utc::now();
             let timer = Instant::now();
-            let _ = state.db.add_log("info", Some(&job.id), &format!("Starting backup '{}'", job.name));
+            let _ = state
+                .db
+                .add_log("info", Some(&job.id), &format!("Starting backup '{}'", job.name));
+
+            let file_cache = state.db.load_file_cache(&job.id).ok();
+            let prev_snaps = state
+                .db
+                .list_cached_snapshots(Some(&job.id))
+                .unwrap_or_default();
 
             let tx = state.events_tx.clone();
-            let cb = Arc::new(move |prog| {
+            let bridge_cb = Arc::clone(&state.tray_bridge);
+            let cb = Arc::new(move |prog: haven_core::model::BackupProgress| {
+                bridge_cb.set_state(TrayVisualState::Active(prog.percent.round().clamp(0.0, 100.0) as u8));
                 let _ = tx.send(DaemonEvent::Progress(prog));
             });
 
-            let result = run_backup(&job, control.clone(), Some(cb)).await;
+            let result = run_backup_with_context(
+                &job,
+                BackupContext {
+                    file_cache: file_cache.as_ref(),
+                    previous_snapshots: &prev_snaps,
+                },
+                control.clone(),
+                Some(cb),
+            )
+            .await;
             let duration_ms = timer.elapsed().as_millis() as u64;
 
-            let (status, files, orig, stored, snap_id, msg) = match result {
+            let (status, files, orig, stored, snap_id, mut msg) = match result {
                 Ok(snap) => {
                     let _ = state.db.cache_snapshot(&snap);
+                    let _ = state.db.save_file_cache(&job.id, &snap.files);
                     let msg = format!(
                         "Backup completed: {} files ({} bytes stored)",
                         snap.total_files, snap.stored_bytes
@@ -111,6 +171,64 @@ impl DaemonState {
                 }
             };
 
+            let mut final_status = status;
+
+            // Automatic post-backup maintenance: GFS prune and sample bit-rot verification.
+            if final_status == RunStatus::Success {
+                if job.auto_prune_after_backup {
+                    match prune_repository(&job).await {
+                        Ok(report) => {
+                            if let Ok(snaps) = list_repo_snapshots(&job).await {
+                                let _ = state.db.replace_cached_snapshots(&job.id, &snaps);
+                            }
+                            let pm = format!(
+                                "Auto-prune: removed {} snapshot(s), reclaimed {} bytes",
+                                report.snapshots_removed, report.bytes_reclaimed
+                            );
+                            let _ = state.db.add_log("info", Some(&job.id), &pm);
+                            msg.push_str(&format!(" · {pm}"));
+                        }
+                        Err(e) => {
+                            let _ = state.db.add_log(
+                                "warn",
+                                Some(&job.id),
+                                &format!("Auto-prune failed: {e}"),
+                            );
+                            final_status = RunStatus::Warning;
+                        }
+                    }
+                }
+                if job.verify_sample_percent > 0 {
+                    match verify_repository_sample(&job, job.verify_sample_percent).await {
+                        Ok(vr) if vr.ok => {
+                            let vm = format!(
+                                "Sample verify ({}%) OK: {} chunk(s)",
+                                job.verify_sample_percent, vr.chunks_checked
+                            );
+                            let _ = state.db.add_log("info", Some(&job.id), &vm);
+                        }
+                        Ok(vr) => {
+                            let vm = format!(
+                                "Sample verify detected integrity issues: {} missing, {} corrupted",
+                                vr.chunks_missing.len(),
+                                vr.chunks_corrupted.len()
+                            );
+                            let _ = state.db.add_log("error", Some(&job.id), &vm);
+                            msg.push_str(&format!(" · {vm}"));
+                            final_status = RunStatus::Warning;
+                        }
+                        Err(e) => {
+                            let _ = state.db.add_log(
+                                "warn",
+                                Some(&job.id),
+                                &format!("Sample verify failed: {e}"),
+                            );
+                            final_status = RunStatus::Warning;
+                        }
+                    }
+                }
+            }
+
             let throughput = if duration_ms > 0 {
                 (orig as f64 / (duration_ms as f64 / 1000.0)) as u64
             } else {
@@ -122,7 +240,7 @@ impl DaemonState {
                 job_id: job.id.clone(),
                 job_name: job.name.clone(),
                 action: "backup".into(),
-                status,
+                status: final_status,
                 started_at: started,
                 finished_at: Some(Utc::now()),
                 duration_ms,
@@ -136,31 +254,46 @@ impl DaemonState {
             let _ = state.db.record_run(&rec);
 
             job.last_run_at = Some(Utc::now());
-            job.last_status = Some(status);
+            job.last_status = Some(final_status);
             let _ = state.db.upsert_job(&job);
 
-            {
+            let no_other_runs = {
                 let mut runs = state.active_runs.lock().unwrap();
                 runs.remove(&job.id);
-            }
+                runs.is_empty()
+            };
+
+            let is_err = final_status == RunStatus::Failed || final_status == RunStatus::Warning;
+            state.sync_idle_tray_state(final_status == RunStatus::Failed);
 
             let _ = state.events_tx.send(DaemonEvent::JobFinished {
                 job_id: job.id.clone(),
                 job_name: job.name.clone(),
-                status,
+                status: final_status,
                 message: msg.clone(),
             });
 
             let settings = state.db.get_settings().unwrap_or_default();
-            let is_err = status == RunStatus::Failed;
             if (is_err && settings.notify_on_failure) || (!is_err && settings.notify_on_success) {
                 let title = if is_err {
-                    format!("Haven Error — {}", job.name)
+                    format!("Haven Warning — {}", job.name)
                 } else {
                     format!("Haven — {}", job.name)
                 };
                 notify::send_desktop(&title, &msg);
                 notify::send_external(&settings, &title, &msg, is_err).await;
+            }
+
+            if final_status == RunStatus::Success
+                && no_other_runs
+                && job.performance.post_backup_action != PostBackupAction::None
+            {
+                let action = job.performance.post_backup_action;
+                notify::send_desktop(
+                    "Haven — Post-backup action",
+                    &format!("Executing {:?} after '{}' completed.", action, job.name),
+                );
+                trigger_post_backup_power_action(action);
             }
         });
 
@@ -198,7 +331,9 @@ impl DaemonState {
 
 async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse {
     match req {
-        IpcRequest::Ping => IpcResponse::success(serde_json::json!({ "pong": true, "version": APP_VERSION })),
+        IpcRequest::Ping => {
+            IpcResponse::success(serde_json::json!({ "pong": true, "version": APP_VERSION }))
+        }
         IpcRequest::DaemonStatus => IpcResponse::success(state.status_info()),
         IpcRequest::ListJobs => match state.db.list_jobs() {
             Ok(jobs) => IpcResponse::success(jobs),
@@ -208,7 +343,12 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             job.updated_at = Utc::now();
             match state.db.upsert_job(&job) {
                 Ok(()) => {
-                    let _ = state.db.add_log("info", Some(&job.id), &format!("Saved backup job '{}'", job.name));
+                    state.refresh_tray_jobs();
+                    let _ = state.db.add_log(
+                        "info",
+                        Some(&job.id),
+                        &format!("Saved backup job '{}'", job.name),
+                    );
                     IpcResponse::success(job)
                 }
                 Err(e) => IpcResponse::err(e.to_string()),
@@ -216,9 +356,71 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
         }
         IpcRequest::DeleteJob { job_id } => match state.db.delete_job(&job_id) {
             Ok(()) => {
+                state.refresh_tray_jobs();
                 let _ = state.db.add_log("warn", Some(&job_id), "Deleted backup job");
                 IpcResponse::success(true)
             }
+            Err(e) => IpcResponse::err(e.to_string()),
+        },
+        IpcRequest::ImportRepository(import_req) => {
+            match inspect_existing_repo(&import_req).await {
+                Ok(snaps) => {
+                    let mut job = BackupJob::new(import_req.name, vec![], import_req.target);
+                    job.enabled = false;
+                    job.encryption_enabled = import_req.encryption_enabled;
+                    job.cipher = import_req.cipher;
+                    job.passphrase = import_req.passphrase;
+                    if let Err(e) = state.db.upsert_job(&job) {
+                        return IpcResponse::err(e.to_string());
+                    }
+                    // Rewrite cached snapshot job_id to link seamlessly with the newly imported job.
+                    let mapped_snaps: Vec<_> = snaps
+                        .into_iter()
+                        .map(|mut s| {
+                            s.job_id = job.id.clone();
+                            s.job_name = job.name.clone();
+                            s
+                        })
+                        .collect();
+                    let count = mapped_snaps.len();
+                    if let Err(e) = state.db.replace_cached_snapshots(&job.id, &mapped_snaps) {
+                        return IpcResponse::err(e.to_string());
+                    }
+                    state.refresh_tray_jobs();
+                    let _ = state.db.add_log(
+                        "info",
+                        Some(&job.id),
+                        &format!(
+                            "Disaster recovery import complete: '{}' ({count} snapshot(s) attached)",
+                            job.name
+                        ),
+                    );
+                    IpcResponse::success(serde_json::json!({
+                        "job": job,
+                        "snapshots_imported": count
+                    }))
+                }
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
+        IpcRequest::SyncRepoSnapshots { job_id } => match state.db.get_job(&job_id) {
+            Ok(job) => match list_repo_snapshots(&job).await {
+                Ok(snaps) => {
+                    let mapped: Vec<_> = snaps
+                        .into_iter()
+                        .map(|mut s| {
+                            s.job_id = job.id.clone();
+                            s
+                        })
+                        .collect();
+                    let count = mapped.len();
+                    if let Err(e) = state.db.replace_cached_snapshots(&job.id, &mapped) {
+                        return IpcResponse::err(e.to_string());
+                    }
+                    IpcResponse::success(serde_json::json!({ "snapshots_synced": count }))
+                }
+                Err(e) => IpcResponse::err(e.to_string()),
+            },
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::TestTarget(target) => match create_backend(&target) {
@@ -230,6 +432,16 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
         },
         IpcRequest::RunBackup { job_id } => match state.spawn_backup(job_id) {
             Ok(run_id) => IpcResponse::success(serde_json::json!({ "run_id": run_id })),
+            Err(e) => IpcResponse::err(e.to_string()),
+        },
+        IpcRequest::DryRunBackup { job_id } => match state.db.get_job(&job_id) {
+            Ok(job) => {
+                let cache = state.db.load_file_cache(&job.id).ok();
+                match dry_run_backup(&job, cache.as_ref()).await {
+                    Ok(report) => IpcResponse::success(report),
+                    Err(e) => IpcResponse::err(e.to_string()),
+                }
+            }
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::PauseJob { job_id } => {
@@ -273,18 +485,33 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             }
             IpcResponse::success(runs.len())
         }
-        IpcRequest::ListSnapshots { job_id } => match state.db.list_cached_snapshots(job_id.as_deref()) {
-            Ok(snaps) => IpcResponse::success(snaps),
-            Err(e) => IpcResponse::err(e.to_string()),
-        },
-        IpcRequest::InspectSnapshot { job_id, snapshot_id } => match state.db.get_job(&job_id) {
+        IpcRequest::ListSnapshots { job_id } => {
+            match state.db.list_cached_snapshots(job_id.as_deref()) {
+                Ok(snaps) => IpcResponse::success(snaps),
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
+        IpcRequest::InspectSnapshot {
+            job_id,
+            snapshot_id,
+        } => match state.db.get_job(&job_id) {
             Ok(job) => match load_snapshot(&job, &snapshot_id).await {
                 Ok(snap) => IpcResponse::success(snap),
                 Err(e) => IpcResponse::err(e.to_string()),
             },
             Err(e) => IpcResponse::err(e.to_string()),
         },
-        IpcRequest::DeleteSnapshot { job_id, snapshot_id } => match state.db.get_job(&job_id) {
+        IpcRequest::ListFileVersions { job_id, rel_path } => match state.db.get_job(&job_id) {
+            Ok(job) => match list_file_versions(&job, &rel_path).await {
+                Ok(versions) => IpcResponse::success(versions),
+                Err(e) => IpcResponse::err(e.to_string()),
+            },
+            Err(e) => IpcResponse::err(e.to_string()),
+        },
+        IpcRequest::DeleteSnapshot {
+            job_id,
+            snapshot_id,
+        } => match state.db.get_job(&job_id) {
             Ok(job) => match delete_snapshot(&job, &snapshot_id).await {
                 Ok(()) => {
                     let _ = state.db.delete_cached_snapshot(&snapshot_id);
@@ -294,13 +521,25 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             },
             Err(e) => IpcResponse::err(e.to_string()),
         },
+        IpcRequest::DryRunRestore(req) => match state.db.get_job(&req.job_id) {
+            Ok(job) => match dry_run_restore(&job, &req).await {
+                Ok(report) => IpcResponse::success(report),
+                Err(e) => IpcResponse::err(e.to_string()),
+            },
+            Err(e) => IpcResponse::err(e.to_string()),
+        },
         IpcRequest::Restore(req) => match state.db.get_job(&req.job_id) {
             Ok(job) => match restore_snapshot(&job, &req).await {
                 Ok(count) => {
+                    let target_desc = if req.restore_to_original {
+                        "original locations"
+                    } else {
+                        req.destination.as_str()
+                    };
                     let _ = state.db.add_log(
                         "info",
                         Some(&job.id),
-                        &format!("Restored {count} file(s) to {}", req.destination),
+                        &format!("Restored {count} file(s) to {target_desc}"),
                     );
                     IpcResponse::success(serde_json::json!({ "restored_files": count }))
                 }
@@ -308,30 +547,41 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             },
             Err(e) => IpcResponse::err(e.to_string()),
         },
-        IpcRequest::VerifyJob { job_id } => match state.db.get_job(&job_id) {
-            Ok(job) => match verify_repository(&job).await {
-                Ok(report) => {
-                    let _ = state.db.add_log(
-                        if report.ok { "info" } else { "error" },
-                        Some(&job.id),
-                        &format!(
-                            "Verify finished: {} snapshots, {} chunks checked (ok={})",
-                            report.snapshots_checked, report.chunks_checked, report.ok
-                        ),
-                    );
-                    IpcResponse::success(report)
+        IpcRequest::VerifyJob {
+            job_id,
+            sample_percent,
+        } => match state.db.get_job(&job_id) {
+            Ok(job) => {
+                let pct = sample_percent.unwrap_or(100);
+                match verify_repository_sample(&job, pct).await {
+                    Ok(report) => {
+                        let _ = state.db.add_log(
+                            if report.ok { "info" } else { "error" },
+                            Some(&job.id),
+                            &format!(
+                                "Verify ({pct}%) finished: {} snapshots, {} chunks checked (ok={})",
+                                report.snapshots_checked, report.chunks_checked, report.ok
+                            ),
+                        );
+                        IpcResponse::success(report)
+                    }
+                    Err(e) => IpcResponse::err(e.to_string()),
                 }
-                Err(e) => IpcResponse::err(e.to_string()),
-            },
+            }
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::PruneJob { job_id } => match state.db.get_job(&job_id) {
             Ok(job) => match prune_repository(&job).await {
                 Ok(report) => {
                     if let Ok(snaps) = list_repo_snapshots(&job).await {
-                        for s in &snaps {
-                            let _ = state.db.cache_snapshot(s);
-                        }
+                        let mapped: Vec<_> = snaps
+                            .into_iter()
+                            .map(|mut s| {
+                                s.job_id = job.id.clone();
+                                s
+                            })
+                            .collect();
+                        let _ = state.db.replace_cached_snapshots(&job.id, &mapped);
                     }
                     let _ = state.db.add_log(
                         "info",
@@ -351,23 +601,34 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             Ok(stats) => IpcResponse::success(stats),
             Err(e) => IpcResponse::err(e.to_string()),
         },
-        IpcRequest::ListLogs { limit, job_id } => match state.db.list_logs(limit, job_id.as_deref()) {
-            Ok(logs) => IpcResponse::success(logs),
-            Err(e) => IpcResponse::err(e.to_string()),
-        },
+        IpcRequest::ListLogs { limit, job_id } => {
+            match state.db.list_logs(limit, job_id.as_deref()) {
+                Ok(logs) => IpcResponse::success(logs),
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
         IpcRequest::GetSettings => match state.db.get_settings() {
             Ok(s) => IpcResponse::success(s),
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::SaveSettings(settings) => match state.db.save_settings(&settings) {
             Ok(()) => {
-                if let Err(e) = autostart::apply_autostart(settings.autostart_daemon, settings.autostart_tray) {
+                if let Err(e) =
+                    autostart::apply_autostart(settings.autostart_daemon, settings.autostart_tray)
+                {
                     warn!(error = %e, "Failed to update OS autostart entries");
                 }
                 IpcResponse::success(settings)
             }
             Err(e) => IpcResponse::err(e.to_string()),
         },
+        IpcRequest::TestNotification { channel } => {
+            let settings = state.db.get_settings().unwrap_or_default();
+            match notify::send_test(&settings, &channel).await {
+                Ok(msg) => IpcResponse::success(msg),
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
         IpcRequest::ExportSettings {
             include_secrets,
             passphrase,
@@ -383,7 +644,10 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             passphrase,
         } => match B64.decode(&payload_b64) {
             Ok(bytes) => match state.db.import_bundle(&bytes, passphrase.as_deref()) {
-                Ok(count) => IpcResponse::success(serde_json::json!({ "imported_jobs": count })),
+                Ok(count) => {
+                    state.refresh_tray_jobs();
+                    IpcResponse::success(serde_json::json!({ "imported_jobs": count }))
+                }
                 Err(e) => IpcResponse::err(e.to_string()),
             },
             Err(e) => IpcResponse::err(format!("Invalid base64 payload: {e}")),
@@ -392,12 +656,41 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             Ok(info) => {
                 *state.latest_update.lock().unwrap() = Some(info.clone());
                 if info.update_available {
-                    let _ = state.events_tx.send(DaemonEvent::UpdateAvailable(info.clone()));
+                    state.sync_idle_tray_state(false);
+                    let _ = state
+                        .events_tx
+                        .send(DaemonEvent::UpdateAvailable(info.clone()));
                 }
                 IpcResponse::success(info)
             }
             Err(e) => IpcResponse::err(e.to_string()),
         },
+        IpcRequest::InstallUpdate => {
+            let cached = state.latest_update.lock().unwrap().clone();
+            let info = match cached {
+                Some(i) if i.update_available => i,
+                _ => match updater::check_github_updates().await {
+                    Ok(fresh) => {
+                        *state.latest_update.lock().unwrap() = Some(fresh.clone());
+                        fresh
+                    }
+                    Err(e) => return IpcResponse::err(e.to_string()),
+                },
+            };
+            if !info.update_available {
+                return IpcResponse::success(serde_json::json!({
+                    "message": format!("Already running the latest version (v{}).", info.current_version),
+                    "started": false
+                }));
+            }
+            match updater::install_update(&info, Arc::clone(&state.shutdown)).await {
+                Ok(msg) => IpcResponse::success(serde_json::json!({
+                    "message": msg,
+                    "started": true
+                })),
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
         IpcRequest::ExportDiagnostics => {
             let status = state.status_info();
             let stats = state.db.compute_stats().unwrap_or_default();
@@ -442,9 +735,13 @@ async fn main() -> Result<()> {
             loop {
                 ticker.tick().await;
                 let on_battery = scheduler::is_on_battery();
+                let metered = scheduler::is_metered_connection();
                 if let Ok(jobs) = sched_state.db.list_jobs() {
                     for job in jobs {
                         if on_battery && job.performance.pause_on_battery {
+                            continue;
+                        }
+                        if metered && job.performance.pause_on_metered {
                             continue;
                         }
                         if scheduler::is_job_due(&job) {
@@ -456,15 +753,23 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Spawn embedded native system tray (single background process in Task Manager)
-    // Pass `--no-tray` on headless servers or in automated tests.
+    // Spawn embedded dynamic native system tray (single background process in Task Manager)
     let no_tray = std::env::args().any(|a| a == "--no-tray");
     if !no_tray {
+        let s_run = Arc::clone(&state);
         let s_pause = Arc::clone(&state);
         let s_resume = Arc::clone(&state);
         let s_upd = Arc::clone(&state);
-        let rt_handle = tokio::runtime::Handle::current();
+        let rt_run = tokio::runtime::Handle::current();
+        let rt_upd = tokio::runtime::Handle::current();
         tray::spawn_embedded_tray(
+            Arc::clone(&state.tray_bridge),
+            Arc::new(move |job_id| {
+                let st = Arc::clone(&s_run);
+                rt_run.spawn(async move {
+                    let _ = st.spawn_backup(job_id);
+                });
+            }),
             Arc::new(move || {
                 let runs = s_pause.active_runs.lock().unwrap();
                 for c in runs.values() {
@@ -479,10 +784,11 @@ async fn main() -> Result<()> {
             }),
             Arc::new(move || {
                 let st = Arc::clone(&s_upd);
-                rt_handle.spawn(async move {
+                rt_upd.spawn(async move {
                     if let Ok(info) = updater::check_github_updates().await {
                         *st.latest_update.lock().unwrap() = Some(info.clone());
                         if info.update_available {
+                            st.sync_idle_tray_state(false);
                             notify::send_desktop(
                                 "Haven Update Available",
                                 &format!("Version v{} is ready to install.", info.latest_version),
@@ -509,14 +815,17 @@ async fn main() -> Result<()> {
                 }
                 if let Ok(info) = updater::check_github_updates().await {
                     *upd_state.latest_update.lock().unwrap() = Some(info.clone());
-                    if info.update_available && settings.notify_on_update {
-                        notify::send_desktop(
-                            "Haven Update Available",
-                            &format!(
-                                "Version v{} is available (current: v{}).",
-                                info.latest_version, info.current_version
-                            ),
-                        );
+                    if info.update_available {
+                        upd_state.sync_idle_tray_state(false);
+                        if settings.notify_on_update {
+                            notify::send_desktop(
+                                "Haven Update Available",
+                                &format!(
+                                    "Version v{} is available (current: v{}).",
+                                    info.latest_version, info.current_version
+                                ),
+                            );
+                        }
                         let _ = upd_state
                             .events_tx
                             .send(DaemonEvent::UpdateAvailable(info));
@@ -544,7 +853,7 @@ async fn main() -> Result<()> {
                     Ok(stream) => {
                         let st = Arc::clone(&state);
                         tokio::spawn(async move {
-                            let (read_half, mut write_half) = stream.split();
+                            let (read_half, mut write_half) = tokio::io::split(stream);
                             let mut reader = BufReader::new(read_half);
                             let mut line = String::new();
                             if let Ok(n) = reader.read_line(&mut line).await {

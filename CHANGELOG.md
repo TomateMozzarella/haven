@@ -5,6 +5,35 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- **Streaming FastCDC Engine & Parallel Workers**: Bounded-memory `StreamCDC` + incremental `TeeHashReader` replaces whole-file RAM reads/writes on both backup and restore, paired with a bounded `rayon` parallel compression/encryption pool respecting `max_threads`.
+- **SQLite Fast-Skip Metadata Cache (`file_cache`)**: Unchanged files matching `(mtime, size)` with existing repository chunks skip disk reads and re-chunking in milliseconds (automatically bypassed for `Full` backups).
+- **Packfile Bundling (`packs/*.pack` + encrypted `index/*.idx`)**: Bundles encrypted chunks into 16 MiB packfiles to dramatically reduce remote API requests while maintaining seamless read fallback for legacy v0.1/v0.2 loose chunks (`chunks/<ab>/<hash>`).
+- **Persistent Pure-Rust SFTP Backend (`russh` + `russh-sftp`)**: Replaces per-chunk OpenSSH subprocess spawning with a single persistent SSH session supporting both password and SSH private key authentication (Ed25519/ECDSA/RSA).
+- **Exponential-Backoff Retry Layer (`RetryingBackend`)**: Transparently retries transient network/IO errors on SMB, SFTP, S3, and WebDAV backends without retrying permanent config/auth/integrity failures.
+- **Disaster Recovery (`ImportRepository` & `SyncRepoSnapshots`)**: Attach any existing repository on a brand-new PC, verify the passphrase against `repo.json`, and import all remote snapshots immediately.
+- **Dry-Run Previews**: Preview backup files (new/modified vs. fast-skipped vs. excluded) and restore conflicts/bytes before touching disk or storage.
+- **Acronis-Class Restore Experience**: Collapsible hierarchical folder tree (`SnapshotTree`), **File Version Timeline** (`FileVersionsModal`) comparing a file across snapshots, and **1-Click Restore to Original Location** (`source_roots`) restoring `mtime` and Unix permissions.
+- **Real Backup Chains & 3-2-1 UI**: True `Full`, `Incremental`, `Differential`, and `IncrementalForever` chain metadata with periodic `full_every_n_runs`, chain-safe pruning, >50%-dead packfile repacking, and full 3-2-1 secondary target configuration inside `JobEditorModal`.
+- **Automatic Maintenance**: Per-job `auto_prune_after_backup` and configurable post-backup **sample bit-rot verification** (`verify_sample_percent`).
+- **Windows Power, Priority, Bandwidth Windows & USB Volume ID**: Native Win32 battery detection (`GetSystemPowerStatus`), metered-connection pause, low CPU/I/O priority (`SetPriorityClass` / `setpriority`), post-backup Sleep/Shutdown actions, overnight-safe bandwidth time windows, and drive-letter-independent USB detection (`GetLogicalDrives` + `GetVolumeInformationW`).
+- **OS-Protected Credential Sealing**: Secrets in `haven.db` are sealed via **Windows DPAPI** (`CryptProtectData`) on installed Windows systems or machine-bound **XChaCha20-Poly1305** on Linux/Portable, with transparent legacy plaintext migration.
+- **SHA-256 Verified 1-Click In-App Updates**: Downloads the matching GitHub Release artifact, verifies its checksum against `SHA256SUMS.txt`, and executes silent Inno Setup upgrades or detached Portable ZIP swaps.
+- **SMTP Email Reports & Test Notifications**: Async email reporting via `lettre` (`tokio1-rustls-tls`) plus **Send Test** buttons for Desktop, Webhook, ntfy, and SMTP.
+- **Native OS Folder/File Pickers**: Integrated `tauri-plugin-dialog` across sources, targets, SSH keys, and restore destinations.
+- **Dynamic 4-State System Tray**: Live icon/tooltip transitions (`idle` / `active` / `error` / `update`) plus a **"Run job now"** submenu on Windows and Linux.
+- **Deep Technical Roadmap**: Added [`docs/implementation-roadmap.md`](docs/implementation-roadmap.md) covering v0.3.0 through v1.0.0.
+
+### Fixed
+- **S3 `ListObjectsV2` Pagination**: Added `IsTruncated` / `NextContinuationToken` loop with alphabetically sorted AWS SigV4 canonical query parameters and XML entity unescaping (fixes truncation beyond 1,000 objects).
+- **Complete Bilingual `JobEditorModal`**: Translated 100% of labels, tabs, presets, and hints between German and English.
+- **Removed Placeholder Updater Config**: Replaced non-functional placeholder Ed25519 updater key with the live SHA-256 release updater inside `havend`.
+
+### Changed
+- Cleared remaining Rust compiler warnings in `haven-ipc` (removed deprecated `stream.split()`) and `haven-core`.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
