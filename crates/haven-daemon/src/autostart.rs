@@ -35,10 +35,13 @@ pub fn apply_autostart(autostart_daemon: bool, _autostart_tray: bool) -> Result<
 
 #[cfg(target_os = "windows")]
 fn set_windows_run_key(name: &str, exe: &std::path::Path, enable: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     if enable {
         let _ = Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "add",
                 key,
@@ -53,6 +56,7 @@ fn set_windows_run_key(name: &str, exe: &std::path::Path, enable: bool) -> Resul
             .status()?;
     } else {
         let _ = Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["delete", key, "/v", name, "/f"])
             .status();
     }

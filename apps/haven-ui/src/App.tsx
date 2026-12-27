@@ -14,7 +14,6 @@ import {
   HelpCircle,
   LayoutDashboard,
   Lock,
-  Mail,
   Monitor,
   Moon,
   MoreHorizontal,
@@ -30,7 +29,6 @@ import {
   Sun,
   Trash2,
   Upload,
-  Wand2,
 } from "lucide-react";
 import type {
   AppSettings,
@@ -59,7 +57,6 @@ import { getDict, type Lang } from "./lib/i18n";
 import {
   ButtonToProgress,
   HoldToConfirm,
-  MagneticButton,
   OriginAwareMenu,
   type ProgressButtonState,
   SearchExpand,
@@ -75,6 +72,7 @@ import { SnapshotTree } from "./components/SnapshotTree";
 import { FileVersionsModal } from "./components/FileVersionsModal";
 import { ImportRepoModal } from "./components/ImportRepoModal";
 import { DryRunModal } from "./components/DryRunModal";
+import { SettingsView } from "./components/SettingsView";
 
 type NavTab = "overview" | "jobs" | "snapshots" | "stats" | "logs" | "settings";
 
@@ -454,28 +452,23 @@ export function App() {
           <div className="flex items-center gap-3 px-1">
             <img src="/haven-logo.png" alt="Haven" className="h-9 w-9 object-contain" />
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-base font-bold tracking-tight">Haven</span>
-                <span className="text-[10px] font-medium text-[var(--haven-muted)]">
-                  v{(daemonStatus?.version ?? "0.3.0").split(".").slice(0, 2).join(".")}
-                </span>
-              </div>
-              <p className="truncate text-[11px] text-[var(--haven-muted)]">{t.subtitle}</p>
+              <div className="text-base font-bold tracking-tight leading-tight">Haven</div>
+              <p className="truncate text-[11px] text-[var(--haven-muted)] mt-0.5">{t.subtitle}</p>
             </div>
           </div>
 
           {/* Primary CTA */}
-          <MagneticButton
+          <button
+            type="button"
             onClick={() => {
               setEditingJob(null);
               setEditorOpen(true);
             }}
-            reducedMotion={reducedMotion}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3.5 py-2.5 text-xs font-semibold text-[var(--haven-accent-ink)] shadow-xs cursor-pointer"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3.5 py-2.5 text-xs font-semibold text-[var(--haven-accent-ink)] shadow-xs transition cursor-pointer"
           >
             <Plus className="h-4 w-4" />
             {t.newBackup}
-          </MagneticButton>
+          </button>
 
           {/* Vertical Gliding Navigation */}
           <nav className="space-y-1" aria-label="Main navigation">
@@ -812,7 +805,37 @@ export function App() {
             </SkeletonHandoff>
           )}
 
-          {nav === "jobs" && (
+          {nav === "jobs" &&
+            (filteredJobs.length === 0 ? (
+              <section className="glass-card rounded-2xl p-10 text-center flex flex-col items-center justify-center space-y-3">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]">
+                  <HardDrive className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-semibold">{t.emptyJobsTitle}</h2>
+                <p className="max-w-md text-xs text-[var(--haven-muted)]">{t.emptyJobsDesc}</p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingJob(null);
+                      setEditorOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-4 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] transition cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {t.newBackup}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] px-4 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+                    {t.importRepo}
+                  </button>
+                </div>
+              </section>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredJobs.map((job) => (
                 <VelocityTilt
@@ -965,48 +988,53 @@ export function App() {
                 </VelocityTilt>
               ))}
             </div>
-          )}
+            ))}
 
-          {nav === "snapshots" && (
+          {nav === "snapshots" &&
+            (snapshots.length === 0 ? (
+              <section className="glass-card rounded-2xl p-10 text-center flex flex-col items-center justify-center space-y-3">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]">
+                  <Archive className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-semibold">{t.noSnapshots}</h2>
+                <p className="max-w-md text-xs text-[var(--haven-muted)]">{t.emptySnapshotsDesc}</p>
+              </section>
+            ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               <section className="glass-card lg:col-span-5 rounded-2xl p-4 space-y-2.5">
                 <h2 className="text-sm font-semibold px-1">
                   {t.snapshotsTitle} ({snapshots.length})
                 </h2>
-                {snapshots.length === 0 ? (
-                  <p className="py-10 text-center text-xs text-[var(--haven-muted)]">{t.noSnapshots}</p>
-                ) : (
-                  snapshots.map((s) => {
-                    const active = selectedSnap?.id === s.id;
-                    return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => handleInspectSnapshot(s)}
-                        className={`w-full text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
-                          active
-                            ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)]"
-                            : "border-[var(--haven-border)] bg-[var(--haven-bg)]/50 hover:border-[var(--haven-accent-border)]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between text-xs font-semibold">
-                          <span>{s.job_name}</span>
-                          <span className="font-mono text-[11px] text-[var(--haven-accent)]">
-                            {s.id.slice(0, 8)}
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--haven-muted)]">
-                          <span>
-                            {formatDateTime(s.created_at)} · {backupModeLabel(s.backup_mode)}
-                          </span>
-                          <span>
-                            {s.total_files} {t.files} · {formatBytes(s.total_bytes)}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })
-                )}
+                {snapshots.map((s) => {
+                  const active = selectedSnap?.id === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => handleInspectSnapshot(s)}
+                      className={`w-full text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
+                        active
+                          ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)]"
+                          : "border-[var(--haven-border)] bg-[var(--haven-bg)]/50 hover:border-[var(--haven-accent-border)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs font-semibold">
+                        <span>{s.job_name}</span>
+                        <span className="font-mono text-[11px] text-[var(--haven-accent)]">
+                          {s.id.slice(0, 8)}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--haven-muted)]">
+                        <span>
+                          {formatDateTime(s.created_at)} · {backupModeLabel(s.backup_mode)}
+                        </span>
+                        <span>
+                          {s.total_files} {t.files} · {formatBytes(s.total_bytes)}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
               </section>
 
               <section className="glass-card lg:col-span-7 rounded-2xl p-5 space-y-4">
@@ -1031,14 +1059,14 @@ export function App() {
                           placeholder={t.filterFiles}
                           reducedMotion={reducedMotion}
                         />
-                        <MagneticButton
+                        <button
+                          type="button"
                           onClick={() => setRestoreOpen(true)}
-                          reducedMotion={reducedMotion}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] transition cursor-pointer"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
                           {t.restore}
-                        </MagneticButton>
+                        </button>
                         <HoldToConfirm
                           label={t.deleteBtn}
                           holdingLabel={t.deletingSnap}
@@ -1077,9 +1105,18 @@ export function App() {
                 )}
               </section>
             </div>
-          )}
+            ))}
 
-          {nav === "stats" && (
+          {nav === "stats" &&
+            (Object.keys(stats?.storage_by_job ?? {}).length === 0 ? (
+              <section className="glass-card rounded-2xl p-10 text-center flex flex-col items-center justify-center space-y-3">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]">
+                  <BarChart3 className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-semibold">{t.emptyStatsTitle}</h2>
+                <p className="max-w-md text-xs text-[var(--haven-muted)]">{t.emptyStatsDesc}</p>
+              </section>
+            ) : (
             <section className="glass-card rounded-2xl p-5 space-y-4">
               <h2 className="text-sm font-semibold">{t.statsTitle}</h2>
               {Object.entries(stats?.storage_by_job ?? {}).map(([name, [orig, stored]]) => {
@@ -1107,9 +1144,18 @@ export function App() {
                 );
               })}
             </section>
-          )}
+            ))}
 
-          {nav === "logs" && (
+          {nav === "logs" &&
+            (filteredLogs.length === 0 ? (
+              <section className="glass-card rounded-2xl p-10 text-center flex flex-col items-center justify-center space-y-3">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]">
+                  <FileText className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-semibold">{t.emptyLogsTitle}</h2>
+                <p className="max-w-md text-xs text-[var(--haven-muted)]">{t.emptyLogsDesc}</p>
+              </section>
+            ) : (
             <section className="glass-card rounded-2xl p-5">
               <div className="thin-scroll max-h-[540px] overflow-y-auto divide-y divide-[var(--haven-border)] font-mono text-xs">
                 {filteredLogs.map((entry) => (
@@ -1133,298 +1179,28 @@ export function App() {
                 ))}
               </div>
             </section>
-          )}
+            ))}
 
           {nav === "settings" && settings && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <section className="glass-card rounded-2xl p-5 space-y-4">
-                <h2 className="text-sm font-semibold">{t.settingsDaemonTitle}</h2>
-                <ToggleSquash
-                  checked={settings.autostart_daemon}
-                  onChange={(v) => handleUpdateSetting("autostart_daemon", v)}
-                  label={t.autostartDaemon}
-                  description={t.autostartDaemonDesc}
-                  reducedMotion={reducedMotion}
-                />
-                <ToggleSquash
-                  checked={settings.reduced_motion}
-                  onChange={(v) => handleUpdateSetting("reduced_motion", v)}
-                  label={t.reducedMotion}
-                  description={t.reducedMotionDesc}
-                  reducedMotion={reducedMotion}
-                />
-                <div className="flex items-center justify-between pt-2 border-t border-[var(--haven-border)]">
-                  <span className="text-sm font-medium">{t.themeLabel}</span>
-                  <div className="inline-flex rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] p-0.5 text-xs">
-                    {(
-                      [
-                        ["system", t.themeSystem],
-                        ["light", t.themeLight],
-                        ["dark", t.themeDark],
-                      ] as const
-                    ).map(([m, lbl]) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => handleUpdateSetting("theme", m)}
-                        className={`rounded-md px-3 py-1 font-medium cursor-pointer ${
-                          settings.theme === m
-                            ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
-                            : "text-[var(--haven-muted)]"
-                        }`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">{t.languageLabel}</span>
-                  <div className="inline-flex rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] p-0.5 text-xs">
-                    {(["de", "en"] as const).map((code) => (
-                      <button
-                        key={code}
-                        type="button"
-                        onClick={() => handleUpdateSetting("language", code)}
-                        className={`rounded-md px-3 py-1 font-medium cursor-pointer ${
-                          lang === code
-                            ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
-                            : "text-[var(--haven-muted)]"
-                        }`}
-                      >
-                        {code === "de" ? "Deutsch" : "English"}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="pt-2 border-t border-[var(--haven-border)]">
-                  <button
-                    type="button"
-                    onClick={() => setForceOnboarding(true)}
-                    className="inline-flex items-center gap-2 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
-                  >
-                    <Wand2 className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
-                    {t.openSetupAssistant}
-                  </button>
-                </div>
-              </section>
-
-              <section className="glass-card rounded-2xl p-5 space-y-4">
-                <h2 className="text-sm font-semibold">{t.settingsNotifTitle}</h2>
-                <ToggleSquash
-                  checked={settings.check_updates_automatically}
-                  onChange={(v) => handleUpdateSetting("check_updates_automatically", v)}
-                  label={t.autoCheckUpdates}
-                  description={t.autoCheckUpdatesDesc}
-                  reducedMotion={reducedMotion}
-                />
-                <ToggleSquash
-                  checked={settings.notify_on_update}
-                  onChange={(v) => handleUpdateSetting("notify_on_update", v)}
-                  label={t.notifyUpdate}
-                  reducedMotion={reducedMotion}
-                />
-                <ToggleSquash
-                  checked={settings.notify_on_failure}
-                  onChange={(v) => handleUpdateSetting("notify_on_failure", v)}
-                  label={t.notifyFailure}
-                  reducedMotion={reducedMotion}
-                />
-                <div className="space-y-2.5 pt-2 border-t border-[var(--haven-border)]">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-xs text-[var(--haven-muted)]">{t.webhookLabel}</label>
-                      <button
-                        type="button"
-                        onClick={() => handleTestNotif("webhook")}
-                        className="text-[11px] font-medium text-[var(--haven-accent)] hover:underline cursor-pointer"
-                      >
-                        {t.sendTest}
-                      </button>
-                    </div>
-                    <input
-                      value={settings.webhook_url ?? ""}
-                      onChange={(e) => handleUpdateSetting("webhook_url", e.target.value)}
-                      placeholder="https://discord.com/api/webhooks/..."
-                      className="w-full rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-1.5 text-xs focus:border-[var(--haven-accent)] focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-xs text-[var(--haven-muted)]">{t.ntfyTopicLabel}</label>
-                      <button
-                        type="button"
-                        onClick={() => handleTestNotif("ntfy")}
-                        className="text-[11px] font-medium text-[var(--haven-accent)] hover:underline cursor-pointer"
-                      >
-                        {t.sendTest}
-                      </button>
-                    </div>
-                    <input
-                      value={settings.ntfy_topic ?? ""}
-                      onChange={(e) => handleUpdateSetting("ntfy_topic", e.target.value)}
-                      placeholder="haven-alerts"
-                      className="w-full rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-1.5 text-xs focus:border-[var(--haven-accent)] focus:outline-none"
-                    />
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => handleTestNotif("desktop")}
-                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
-                    >
-                      {t.testDesktop}
-                    </button>
-                  </div>
-                </div>
-                <div className="pt-2 flex items-center justify-between border-t border-[var(--haven-border)]">
-                  <span className="text-xs text-[var(--haven-muted)]">
-                    {t.installedVersion}: <strong>v{daemonStatus?.version ?? "0.3.0"}</strong>
-                  </span>
-                  <ButtonToProgress
-                    state={updateBtnState}
-                    idleLabel={t.checkUpdates}
-                    runningLabel={t.checkingGithub}
-                    doneLabel={t.checked}
-                    icon={<RefreshCw className="h-3.5 w-3.5" />}
-                    onClick={handleCheckUpdates}
-                    reducedMotion={reducedMotion}
-                  />
-                </div>
-              </section>
-
-              <section className="glass-card lg:col-span-2 rounded-2xl p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Mail className="h-4 w-4 text-[var(--haven-accent)]" />
-                    <h2 className="text-sm font-semibold">{t.smtpTitle}</h2>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleTestNotif("smtp")}
-                    className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-1.5 text-xs font-medium text-[var(--haven-accent)] hover:border-[var(--haven-accent-border)] cursor-pointer"
-                  >
-                    {t.sendTest}
-                  </button>
-                </div>
-                <ToggleSquash
-                  checked={settings.smtp?.enabled ?? false}
-                  onChange={(v) =>
-                    handleUpdateSetting("smtp", { ...settings.smtp, enabled: v })
-                  }
-                  label={t.smtpEnable}
-                  reducedMotion={reducedMotion}
-                />
-                {settings.smtp?.enabled && (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                    <input
-                      value={settings.smtp.host}
-                      onChange={(e) =>
-                        handleUpdateSetting("smtp", { ...settings.smtp, host: e.target.value })
-                      }
-                      placeholder={t.smtpHost}
-                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
-                    />
-                    <input
-                      type="number"
-                      value={settings.smtp.port}
-                      onChange={(e) =>
-                        handleUpdateSetting("smtp", {
-                          ...settings.smtp,
-                          port: Number(e.target.value) || 587,
-                        })
-                      }
-                      placeholder={t.smtpPort}
-                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
-                    />
-                    <div className="flex items-center">
-                      <ToggleSquash
-                        checked={settings.smtp.starttls}
-                        onChange={(v) =>
-                          handleUpdateSetting("smtp", { ...settings.smtp, starttls: v })
-                        }
-                        label={t.smtpStarttls}
-                        reducedMotion={reducedMotion}
-                      />
-                    </div>
-                    <input
-                      value={settings.smtp.username}
-                      onChange={(e) =>
-                        handleUpdateSetting("smtp", { ...settings.smtp, username: e.target.value })
-                      }
-                      placeholder={t.smtpUser}
-                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
-                    />
-                    <input
-                      type="password"
-                      value={settings.smtp.password ?? ""}
-                      onChange={(e) =>
-                        handleUpdateSetting("smtp", { ...settings.smtp, password: e.target.value })
-                      }
-                      placeholder={t.smtpPass}
-                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
-                    />
-                    <div />
-                    <input
-                      value={settings.smtp.from}
-                      onChange={(e) =>
-                        handleUpdateSetting("smtp", { ...settings.smtp, from: e.target.value })
-                      }
-                      placeholder={t.smtpFrom}
-                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 focus:border-[var(--haven-accent)] focus:outline-none"
-                    />
-                    <input
-                      value={settings.smtp.to}
-                      onChange={(e) =>
-                        handleUpdateSetting("smtp", { ...settings.smtp, to: e.target.value })
-                      }
-                      placeholder={t.smtpTo}
-                      className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 md:col-span-2 focus:border-[var(--haven-accent)] focus:outline-none"
-                    />
-                  </div>
-                )}
-              </section>
-
-              <section className="glass-card lg:col-span-2 rounded-2xl p-5 space-y-4">
-                <h2 className="text-sm font-semibold">{t.exportImportTitle}</h2>
-                <p className="text-xs text-[var(--haven-muted)]">{t.exportImportDesc}</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
-                  <input
-                    type="password"
-                    value={exportPassphrase}
-                    onChange={(e) => setExportPassphrase(e.target.value)}
-                    placeholder={t.exportPassPlaceholder}
-                    className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-xs text-[var(--haven-text)] focus:border-[var(--haven-accent)] focus:outline-none"
-                  />
-                  <ToggleSquash
-                    checked={exportIncludeSecrets}
-                    onChange={setExportIncludeSecrets}
-                    label={t.includeSecrets}
-                    reducedMotion={reducedMotion}
-                  />
-                </div>
-                <div className="flex flex-wrap gap-3">
-                  <MagneticButton
-                    onClick={handleExportSettings}
-                    reducedMotion={reducedMotion}
-                    className="inline-flex items-center gap-2 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-4 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    {t.exportSettings}
-                  </MagneticButton>
-                  <label className="inline-flex items-center gap-2 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-4 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer">
-                    <Upload className="h-3.5 w-3.5" />
-                    {t.importSettings}
-                    <input
-                      type="file"
-                      accept=".json,.havenbak"
-                      onChange={handleImportSettings}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-              </section>
-            </div>
+            <SettingsView
+              settings={settings}
+              lang={lang}
+              t={t}
+              daemonStatus={daemonStatus}
+              reducedMotion={reducedMotion}
+              updateBtnState={updateBtnState}
+              exportPassphrase={exportPassphrase}
+              exportIncludeSecrets={exportIncludeSecrets}
+              onUpdateSetting={handleUpdateSetting}
+              onOpenOnboarding={() => setForceOnboarding(true)}
+              onCheckUpdates={handleCheckUpdates}
+              onTestNotif={handleTestNotif}
+              onExportPassphraseChange={setExportPassphrase}
+              onExportIncludeSecretsChange={setExportIncludeSecrets}
+              onExportSettings={handleExportSettings}
+              onImportSettings={handleImportSettings}
+              onExportDiagnostics={handleExportDiagnostics}
+            />
           )}
         </main>
       </div>

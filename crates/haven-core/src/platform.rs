@@ -75,9 +75,12 @@ fn probe_metered_connection() -> bool {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         // Fast non-blocking check via netsh WLAN cost when available.
         // Returns false on wired/unknown networks to avoid stalling backups.
         let out = std::process::Command::new("netsh")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["wlan", "show", "interfaces"])
             .output();
         if let Ok(out) = out {
@@ -93,6 +96,7 @@ fn probe_metered_connection() -> bool {
                 });
                 if let Some(profile) = connected_ssid.filter(|s| !s.is_empty()) {
                     if let Ok(p_out) = std::process::Command::new("netsh")
+                        .creation_flags(CREATE_NO_WINDOW)
                         .args(["wlan", "show", "profile", &format!("name={profile}")])
                         .output()
                     {
@@ -251,7 +255,10 @@ pub fn trigger_post_backup_power_action(action: PostBackupAction) {
         PostBackupAction::Sleep => {
             #[cfg(target_os = "windows")]
             {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 let _ = std::process::Command::new("rundll32.exe")
+                    .creation_flags(CREATE_NO_WINDOW)
                     .args(["powrprof.dll,SetSuspendState", "0,1,0"])
                     .spawn();
             }
@@ -265,7 +272,10 @@ pub fn trigger_post_backup_power_action(action: PostBackupAction) {
         PostBackupAction::Shutdown => {
             #[cfg(target_os = "windows")]
             {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 let _ = std::process::Command::new("shutdown")
+                    .creation_flags(CREATE_NO_WINDOW)
                     .args(["/s", "/t", "30", "/c", "Haven backup completed"])
                     .spawn();
             }

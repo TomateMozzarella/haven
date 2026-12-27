@@ -1,7 +1,7 @@
 import React from "react";
 import type { AppSettings } from "../types";
 import type { Dict } from "../lib/i18n";
-import { MagneticButton, ToggleSquash } from "./interactions";
+import { TabPillGlide, ToggleSquash } from "./interactions";
 
 export function OnboardingModal({
   settings,
@@ -28,55 +28,35 @@ export function OnboardingModal({
         </div>
 
         <div className="mt-6 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <span className="text-sm font-medium">{t.languageLabel}</span>
-            <div className="flex gap-1.5">
-              {(
-                [
-                  ["de", "Deutsch"],
-                  ["en", "English"],
-                ] as const
-              ).map(([code, label]) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => void onChange({ ...settings, language: code })}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                    settings.language === code
-                      ? "bg-[var(--haven-accent)] text-[var(--haven-accent-ink)]"
-                      : "bg-[var(--haven-surface-elevated)] text-[var(--haven-muted)] hover:text-[var(--haven-text)]"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <TabPillGlide
+              layoutId="onboarding-lang-pill"
+              size="sm"
+              activeId={settings.language === "en" ? "en" : "de"}
+              onChange={(code) => void onChange({ ...settings, language: code })}
+              reducedMotion={settings.reduced_motion}
+              items={[
+                { id: "de", label: "Deutsch" },
+                { id: "en", label: "English" },
+              ]}
+            />
           </div>
 
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <span className="text-sm font-medium">{t.themeLabel}</span>
-            <div className="flex gap-1.5">
-              {(
-                [
-                  ["system", t.themeSystem],
-                  ["light", t.themeLight],
-                  ["dark", t.themeDark],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => void onChange({ ...settings, theme: mode })}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                    settings.theme === mode
-                      ? "bg-[var(--haven-accent)] text-[var(--haven-accent-ink)]"
-                      : "bg-[var(--haven-surface-elevated)] text-[var(--haven-muted)] hover:text-[var(--haven-text)]"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <TabPillGlide
+              layoutId="onboarding-theme-pill"
+              size="sm"
+              activeId={settings.theme}
+              onChange={(mode) => void onChange({ ...settings, theme: mode })}
+              reducedMotion={settings.reduced_motion}
+              items={[
+                { id: "system", label: t.themeSystem },
+                { id: "light", label: t.themeLight },
+                { id: "dark", label: t.themeDark },
+              ]}
+            />
           </div>
 
           <div className="space-y-3 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/70 p-3.5">
@@ -87,22 +67,24 @@ export function OnboardingModal({
               description={t.autostartDaemonDesc}
               reducedMotion={settings.reduced_motion}
             />
-            <ToggleSquash
-              checked={settings.check_updates_automatically}
-              onChange={(v) => void onChange({ ...settings, check_updates_automatically: v })}
-              label={t.autoCheckUpdates}
-              reducedMotion={settings.reduced_motion}
-            />
+            <div className="border-t border-[var(--haven-border)] pt-3">
+              <ToggleSquash
+                checked={settings.check_updates_automatically}
+                onChange={(v) => void onChange({ ...settings, check_updates_automatically: v })}
+                label={t.autoCheckUpdates}
+                reducedMotion={settings.reduced_motion}
+              />
+            </div>
           </div>
         </div>
 
-        <MagneticButton
+        <button
+          type="button"
           onClick={() => void onComplete()}
-          reducedMotion={settings.reduced_motion}
-          className="mt-6 w-full rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] py-2.5 text-sm font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
+          className="mt-6 w-full rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] py-2.5 text-sm font-semibold text-[var(--haven-accent-ink)] transition cursor-pointer"
         >
           {t.getStarted}
-        </MagneticButton>
+        </button>
       </div>
     </div>
   );

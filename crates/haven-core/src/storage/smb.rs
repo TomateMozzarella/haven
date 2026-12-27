@@ -40,12 +40,14 @@ impl SmbBackend {
     async fn ensure_connected(&self) -> Result<()> {
         #[cfg(target_os = "windows")]
         {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             if let Some(ref user) = self.username {
                 let full_user = match &self.domain {
                     Some(d) if !d.is_empty() => format!("{d}\\{user}"),
                     _ => user.clone(),
                 };
                 let mut cmd = tokio::process::Command::new("net");
+                cmd.creation_flags(CREATE_NO_WINDOW);
                 cmd.args(["use", &self.share_path]);
                 if let Some(ref pass) = self.password {
                     cmd.arg(pass);

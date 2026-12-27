@@ -193,15 +193,20 @@ pub async fn install_update(info: &UpdateInfo, shutdown: Arc<Notify>) -> Result<
                  Start-Process (Join-Path '{dir_esc}' 'haven-ui.exe')\n"
             );
             std::fs::write(&script_path, ps_script)?;
-            std::process::Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    &script_path.to_string_lossy(),
-                ])
-                .spawn()?;
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                std::process::Command::new("powershell")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .args([
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        &script_path.to_string_lossy(),
+                    ])
+                    .spawn()?;
+            }
             let sd = Arc::clone(&shutdown);
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(600)).await;

@@ -3,7 +3,7 @@
 
 #define MyAppName "Haven"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.0"
+  #define MyAppVersion "0.3.1"
 #endif
 #define MyAppPublisher "TomateMozzarella"
 #define MyAppURL "https://github.com/TomateMozzarella/haven"
@@ -46,15 +46,15 @@ Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-german.TaskAutostart=Haven Hintergrund-Daemon & System-Tray beim Windows-Start automatisch starten (empfohlen)
-english.TaskAutostart=Start Haven background daemon & system tray automatically with Windows (recommended)
+german.TaskAutostart=Haven Hintergrund-Daemon && System-Tray beim Windows-Start automatisch starten (empfohlen)
+english.TaskAutostart=Start Haven background daemon && system tray automatically with Windows (recommended)
 german.TaskDesktop=Desktop-Verknüpfung erstellen
 english.TaskDesktop=Create a desktop shortcut
 german.KeepConfigPrompt=Möchtest du deine Haven Backup-Konfiguration und lokalen Protokolle behalten?%n%nKlicke „Ja“, um deine Einstellungen zu behalten (empfohlen für Neuinstallation), oder „Nein“, um alle Daten vollständig zu entfernen.
 english.KeepConfigPrompt=Do you want to keep your Haven backup configuration and local logs?%n%nClick Yes to keep your settings (recommended for reinstalls), or No to remove all local data.
 
 [Tasks]
-Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "Autostart:"; Flags: checkedonce
+Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "Autostart:"
 Name: "desktopicon"; Description: "{cm:TaskDesktop}"; GroupDescription: "Verknüpfungen:"; Flags: unchecked
 
 [Files]

@@ -75,7 +75,10 @@ impl Drop for VssGuard {
     fn drop(&mut self) {
         #[cfg(target_os = "windows")]
         if let Some(ref id) = self.shadow_id {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let _ = std::process::Command::new("vssadmin")
+                .creation_flags(CREATE_NO_WINDOW)
                 .args(["delete", "shadows", &format!("/Shadow={id}"), "/Quiet"])
                 .status();
             info!(shadow = %id, "Released Windows VSS snapshot");
@@ -96,7 +99,9 @@ fn extract_windows_drive(path: &Path) -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn create_windows_shadow(drive: &str) -> Result<(String, String), String> {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // Use PowerShell WMI Win32_ShadowCopy for reliable, zero-C-dependency VSS creation on Windows 11.
     let ps = format!(
         "$r = (Get-WmiObject -List Win32_ShadowCopy).Create('{}', 'ClientAccessible'); \
@@ -106,6 +111,7 @@ fn create_windows_shadow(drive: &str) -> Result<(String, String), String> {
         drive
     );
     let output = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
         .output()
         .map_err(|e| e.to_string())?;

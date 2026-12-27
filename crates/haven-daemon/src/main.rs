@@ -611,17 +611,23 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             Ok(s) => IpcResponse::success(s),
             Err(e) => IpcResponse::err(e.to_string()),
         },
-        IpcRequest::SaveSettings(settings) => match state.db.save_settings(&settings) {
-            Ok(()) => {
-                if let Err(e) =
-                    autostart::apply_autostart(settings.autostart_daemon, settings.autostart_tray)
-                {
-                    warn!(error = %e, "Failed to update OS autostart entries");
+        IpcRequest::SaveSettings(settings) => {
+            let prev_autostart = state.db.get_settings().ok().map(|s| s.autostart_daemon);
+            match state.db.save_settings(&settings) {
+                Ok(()) => {
+                    if prev_autostart != Some(settings.autostart_daemon) {
+                        if let Err(e) = autostart::apply_autostart(
+                            settings.autostart_daemon,
+                            settings.autostart_tray,
+                        ) {
+                            warn!(error = %e, "Failed to update OS autostart entries");
+                        }
+                    }
+                    IpcResponse::success(settings)
                 }
-                IpcResponse::success(settings)
+                Err(e) => IpcResponse::err(e.to_string()),
             }
-            Err(e) => IpcResponse::err(e.to_string()),
-        },
+        }
         IpcRequest::TestNotification { channel } => {
             let settings = state.db.get_settings().unwrap_or_default();
             match notify::send_test(&settings, &channel).await {

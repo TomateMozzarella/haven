@@ -5,6 +5,20 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-27
+
+### Added
+- **Step-by-Step Fixed-Size Backup Wizard**: Redesigned `JobEditorModal` into a 3-step sequential wizard (**1. Sources & Target** → **2. Mode & Schedule** → **3. Security & Options**) with constant modal dimensions, auto-generated (editable) job names from the chosen source folder and target type, and visual Backup Mode selector cards.
+- **Categorized Settings View**: Reorganized Settings into 4 clean categories via `TabPillGlide` (**General**, **Notifications**, **Backup & Import**, **Diagnostics**) with gliding pill controls for Language (`DE`/`EN`) and Theme (`System`/`Light`/`Dark`) in both Settings and Onboarding.
+- **Empty State Cards**: Added clear empty-state views with helpful guidance and CTAs on the Backups, Snapshots, Statistics, and Logs pages.
+
+### Fixed
+- **Windows Console Window Flashes on Settings Changes**: Added `CREATE_NO_WINDOW` (`0x08000000`) to all background Windows subprocess calls (`reg`, `netsh`, `vssadmin`, `powershell`, `net`, `cmd`, `rundll32`, `shutdown`) and stopped re-running OS autostart registration when unrelated settings (such as theme or language) change.
+- **Windows Daemon Task Manager Icon & Name**: Regenerated `haven.ico` and `icon.ico` with uncompressed 32-bit BGRA DIB entries (16×16 through 64×64 + 256×256 PNG) so Windows Explorer and Task Manager display the Haven icon crisply on `havend.exe`, and renamed `FileDescription` to **`Haven - Background Daemon`**.
+- **Inno Setup Autostart Default & Label**: Removed `checkedonce` so the background daemon autostart task is checked by default on installs and upgrades, and escaped `&&` in the autostart task label.
+- **Overlapping Toggle Controls**: Fixed `ToggleSquash` to render as a full-width flex row when labeled, eliminating cramped/overlapping switches across all modals and settings cards.
+- **Sidebar Polish**: Removed the version badge next to the Haven title, simplified the sidebar subtitle to `Backup`, and removed the cursor-chasing magnetic effect from the **New Backup** button.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

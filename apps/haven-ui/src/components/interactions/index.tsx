@@ -36,12 +36,17 @@ export function ToggleSquash({
   const reduced = useReducedMotionPref(reducedMotion);
   const [pressed, setPressed] = useState(false);
 
+  const hasText = Boolean(label || description);
   return (
-    <label className="inline-flex items-center justify-between gap-3 cursor-pointer select-none">
-      {(label || description) && (
-        <span className="flex flex-col">
-          {label && <span className="text-sm font-medium text-[var(--haven-text)]">{label}</span>}
-          {description && <span className="text-xs text-[var(--haven-muted)]">{description}</span>}
+    <label
+      className={`${
+        hasText ? "flex w-full items-center justify-between gap-4" : "inline-flex items-center"
+      } cursor-pointer select-none`}
+    >
+      {hasText && (
+        <span className="flex flex-col min-w-0">
+          {label && <span className="text-sm font-medium text-[var(--haven-text)] leading-snug">{label}</span>}
+          {description && <span className="text-xs text-[var(--haven-muted)] leading-snug mt-0.5">{description}</span>}
         </span>
       )}
       <button
@@ -216,6 +221,8 @@ export function TabPillGlide<T extends string>({
   activeId,
   onChange,
   layoutId = "haven-tab-pill",
+  size = "md",
+  fullWidth = false,
   className = "",
   reducedMotion,
 }: {
@@ -223,14 +230,17 @@ export function TabPillGlide<T extends string>({
   activeId: T;
   onChange: (id: T) => void;
   layoutId?: string;
+  size?: "sm" | "md";
+  fullWidth?: boolean;
   className?: string;
   reducedMotion?: boolean;
 }) {
   const reduced = useReducedMotionPref(reducedMotion);
+  const padCls = size === "sm" ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm";
   return (
     <div
       role="tablist"
-      className={`inline-flex items-center gap-1 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-1 ${className}`}
+      className={`${fullWidth ? "flex w-full" : "inline-flex"} items-center gap-1 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-1 ${className}`}
     >
       {items.map((item) => {
         const active = item.id === activeId;
@@ -241,7 +251,7 @@ export function TabPillGlide<T extends string>({
             type="button"
             aria-selected={active}
             onClick={() => onChange(item.id)}
-            className={`relative inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
+            className={`relative inline-flex ${fullWidth ? "flex-1 justify-center" : ""} items-center gap-1.5 rounded-lg ${padCls} font-medium transition-colors cursor-pointer ${
               active
                 ? "text-[var(--haven-accent)]"
                 : "text-[var(--haven-muted)] hover:text-[var(--haven-text)]"
@@ -254,7 +264,7 @@ export function TabPillGlide<T extends string>({
                 className="absolute inset-0 rounded-lg bg-[var(--haven-accent-soft)] border border-[var(--haven-accent-border)]"
               />
             )}
-            <span className="relative z-10 inline-flex items-center gap-1.5">
+            <span className="relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap">
               {item.icon}
               {item.label}
               {item.badge !== undefined && item.badge > 0 && (

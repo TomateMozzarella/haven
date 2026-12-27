@@ -149,6 +149,7 @@ async fn open_existing_repo(
 async fn run_hook(cmd: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     let status = tokio::process::Command::new("cmd")
+        .creation_flags(0x0800_0000)
         .args(["/C", cmd])
         .status()
         .await?;
