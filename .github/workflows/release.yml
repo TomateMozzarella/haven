@@ -42,14 +42,8 @@ jobs:
           Copy-Item "target\release\haven.exe" "$dir\"
           Copy-Item "LICENSE" "$dir\"
           Set-Content -Path "$dir\portable.flag" -Value "portable=true"
-          Set-Content -Path "$dir\README-PORTABLE.txt" -Value @"
-Haven v$version (Portable Edition)
-==================================
-1. Double-click haven-ui.exe to launch Haven.
-2. Because 'portable.flag' is present in this folder, all settings, jobs,
-   and local databases are stored inside .\data\ next to the executables.
-3. No Windows Registry entries or %APPDATA% files are modified.
-"@
+          $readme = "Haven v$version (Portable Edition)`r`n1. Run haven-ui.exe to launch Haven.`r`n2. Because portable.flag is present, all settings and data are stored in .\data\ next to the executables.`r`n3. No Windows Registry entries or AppData files are modified.`r`n"
+          Set-Content -Path "$dir\README-PORTABLE.txt" -Value $readme
           Compress-Archive -Path "$dir\*" -DestinationPath "Haven-Portable-$version-win64.zip" -Force
       - name: Upload Windows Installer & Portable ZIP
         uses: actions/upload-artifact@v4

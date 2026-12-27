@@ -192,6 +192,7 @@ pub async fn run_backup(
     }
 
     let mut discovered: Vec<DiscoveredFile> = Vec::new();
+    let mut _vss_guards: Vec<VssGuard> = Vec::new();
     let mut total_bytes: u64 = 0;
 
     for (src_idx, src) in job.sources.iter().enumerate() {
@@ -223,6 +224,7 @@ pub async fn run_backup(
                     permissions: meta_mode(&meta),
                 });
             }
+            _vss_guards.push(vss);
             continue;
         }
 
@@ -253,6 +255,7 @@ pub async fn run_backup(
                 permissions: meta_mode(&meta),
             });
         }
+        _vss_guards.push(vss);
     }
 
     let files_total = discovered.len() as u64;
