@@ -1,29 +1,41 @@
 @import "tailwindcss";
 
+/* Haven Design System — Minimalist Glass-Blue & Anthracite
+ * Do: crisp edges, precise rounded corners, two-layer motif, calm glass-blue & anthracite contrast.
+ * Don't: no neon glows, no shimmer gimmicks, no overloaded gradients.
+ */
 :root {
   color-scheme: dark light;
-  --haven-bg: #080c14;
-  --haven-surface: #0f1623;
-  --haven-surface-elevated: #151f30;
-  --haven-border: rgba(148, 163, 184, 0.14);
-  --haven-text: #f1f5f9;
-  --haven-muted: #94a3b8;
-  --haven-accent: #10b981;
-  --haven-accent-2: #14b8a6;
-  --scrollbar-thumb: rgba(148, 163, 184, 0.28);
+  --haven-bg: #11151c;
+  --haven-surface: #181e28;
+  --haven-surface-elevated: #202836;
+  --haven-border: rgba(148, 179, 206, 0.16);
+  --haven-text: #edf2f7;
+  --haven-muted: #93a4b8;
+  --haven-accent: #7cb9dc;
+  --haven-accent-strong: #5ca2cc;
+  --haven-accent-soft: rgba(124, 185, 220, 0.14);
+  --haven-accent-border: rgba(124, 185, 220, 0.34);
+  --haven-accent-ink: #0f1722;
+  --scrollbar-thumb: rgba(148, 179, 206, 0.28);
   --scrollbar-track: transparent;
   accent-color: var(--haven-accent);
 }
 
 html.light {
   color-scheme: light;
-  --haven-bg: #f8fafc;
+  --haven-bg: #f3f6f9;
   --haven-surface: #ffffff;
-  --haven-surface-elevated: #f1f5f9;
-  --haven-border: rgba(15, 23, 42, 0.1);
-  --haven-text: #0f172a;
-  --haven-muted: #475569;
-  --scrollbar-thumb: rgba(15, 23, 42, 0.22);
+  --haven-surface-elevated: #eaf0f6;
+  --haven-border: rgba(30, 41, 59, 0.12);
+  --haven-text: #1c2430;
+  --haven-muted: #526277;
+  --haven-accent: #3d85b0;
+  --haven-accent-strong: #2d6f97;
+  --haven-accent-soft: rgba(61, 133, 176, 0.12);
+  --haven-accent-border: rgba(61, 133, 176, 0.3);
+  --haven-accent-ink: #ffffff;
+  --scrollbar-thumb: rgba(30, 41, 59, 0.22);
 }
 
 body {
@@ -34,7 +46,6 @@ body {
   overflow-x: hidden;
 }
 
-/* Modern scrollbar styling with WebKit fallback per Modern Web Guidance */
 * {
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   scrollbar-width: thin;
@@ -57,7 +68,6 @@ body {
   }
 }
 
-/* Native <dialog> modal scroll containment & backdrop styling */
 dialog:modal {
   overscroll-behavior: contain;
   background: transparent;
@@ -70,30 +80,13 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgba(2, 6, 23, 0.72);
+  background: rgba(12, 16, 23, 0.68);
   backdrop-filter: blur(6px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
-@keyframes haven-shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
-  }
-}
-
 .haven-skeleton {
-  background: linear-gradient(
-    90deg,
-    rgba(148, 163, 184, 0.08) 25%,
-    rgba(148, 163, 184, 0.18) 50%,
-    rgba(148, 163, 184, 0.08) 75%
-  );
-  background-size: 200% 100%;
-  @media (prefers-reduced-motion: no-preference) {
-    animation: haven-shimmer 1.6s ease-in-out infinite;
-  }
+  background: var(--haven-surface-elevated);
+  opacity: 0.72;
 }

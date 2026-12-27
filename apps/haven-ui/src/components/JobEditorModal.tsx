@@ -158,7 +158,7 @@ export function JobEditorModal({
   };
 
   const inputCls =
-    "w-full rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-sm text-[var(--haven-text)] placeholder:text-[var(--haven-muted)] focus:border-emerald-500/60 focus:outline-none";
+    "w-full rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-sm text-[var(--haven-text)] placeholder:text-[var(--haven-muted)] focus:border-[var(--haven-accent)] focus:outline-none";
 
   return (
     <dialog ref={dialogRef} aria-labelledby="job-editor-title" onClose={onClose}>
@@ -227,7 +227,7 @@ export function JobEditorModal({
                   <button
                     type="button"
                     onClick={() => setJob({ ...job, sources: [...job.sources, ""] })}
-                    className="text-xs font-medium text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                    className="text-xs font-medium text-[var(--haven-accent)] hover:underline cursor-pointer"
                   >
                     + Pfad hinzufügen
                   </button>
@@ -290,7 +290,7 @@ export function JobEditorModal({
                     onClick={() => setTargetKind(kind)}
                     className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                       job.target.kind === kind
-                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                        ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
                         : "border-[var(--haven-border)] bg-[var(--haven-bg)] text-[var(--haven-muted)] hover:text-[var(--haven-text)]"
                     }`}
                   >
@@ -503,7 +503,7 @@ export function JobEditorModal({
                 {testResult && (
                   <span
                     className={`inline-flex items-center gap-1.5 text-xs ${
-                      testResult.ok ? "text-emerald-400" : "text-rose-400"
+                      testResult.ok ? "text-[var(--haven-accent)]" : "text-rose-400"
                     }`}
                   >
                     {testResult.ok && <CheckCircle2 className="h-3.5 w-3.5" />}
@@ -569,7 +569,7 @@ export function JobEditorModal({
                     onClick={() => setScheduleMode(m)}
                     className={`rounded-xl border px-2 py-2 text-xs font-medium cursor-pointer ${
                       job.schedule.mode === m
-                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                        ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
                         : "border-[var(--haven-border)] bg-[var(--haven-bg)] text-[var(--haven-muted)]"
                     }`}
                   >

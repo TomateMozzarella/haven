@@ -12,6 +12,7 @@ import {
   HelpCircle,
   LayoutDashboard,
   Lock,
+  Moon,
   MoreHorizontal,
   Pause,
   Play,
@@ -22,6 +23,7 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Sun,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -46,6 +48,7 @@ import {
   formatUptime,
   targetLabel,
 } from "./lib/format";
+import { getDict, type Lang } from "./lib/i18n";
 import {
   ButtonToProgress,
   HoldToConfirm,
@@ -77,7 +80,6 @@ export function App() {
   const [progressByJob, setProgressByJob] = useState<Record<string, BackupProgress>>({});
   const [btnStates, setBtnStates] = useState<Record<string, ProgressButtonState>>({});
 
-  // UI search & modal state
   const [jobQuery, setJobQuery] = useState("");
   const [logQuery, setLogQuery] = useState("");
   const [fileQuery, setFileQuery] = useState("");
@@ -86,19 +88,19 @@ export function App() {
   const [deleteTargetJobId, setDeleteTargetJobId] = useState<string | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
 
-  // Snapshot inspector & restore state
   const [selectedSnap, setSelectedSnap] = useState<SnapshotSummary | null>(null);
   const [inspectedSnap, setInspectedSnap] = useState<Snapshot | null>(null);
   const [loadingSnap, setLoadingSnap] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [restoreOpen, setRestoreOpen] = useState(false);
 
-  // Settings export/import & updater state
   const [exportPassphrase, setExportPassphrase] = useState("");
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
   const [updateBtnState, setUpdateBtnState] = useState<ProgressButtonState>("idle");
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
+  const lang: Lang = settings?.language === "en" ? "en" : "de";
+  const t = useMemo(() => getDict(lang), [lang]);
   const reducedMotion = settings?.reduced_motion ?? false;
 
   const notify = useCallback((text: string, kind: "ok" | "err" = "ok") => {
@@ -125,7 +127,7 @@ export function App() {
       setSettings(cfg);
       if (st.update_info) setUpdateInfo(st.update_info);
     } catch (e) {
-      notify(e instanceof Error ? e.message : "Daemon nicht erreichbar", "err");
+      notify(e instanceof Error ? e.message : "Daemon unavailable", "err");
     } finally {
       setLoading(false);
     }
@@ -139,9 +141,9 @@ export function App() {
     return () => clearInterval(timer);
   }, [refreshAll]);
 
-  // Apply light/dark theme class on <html>
   useEffect(() => {
     const root = document.documentElement;
+    root.lang = lang;
     if (settings?.theme === "light") {
       root.classList.remove("dark");
       root.classList.add("light");
@@ -149,9 +151,8 @@ export function App() {
       root.classList.remove("light");
       root.classList.add("dark");
     }
-  }, [settings?.theme]);
+  }, [settings?.theme, lang]);
 
-  // Subscribe to real-time daemon IPC events
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     havenApi
@@ -188,7 +189,6 @@ export function App() {
     try {
       await havenApi.runBackup(job.id);
       if (!isTauriRuntime()) {
-        // Simulate smooth progress in standalone browser preview
         let pct = 12;
         const iv = setInterval(() => {
           pct += 22;
@@ -200,7 +200,7 @@ export function App() {
               return next;
             });
             setBtnStates((p) => ({ ...p, [job.id]: "done" }));
-            notify(`Backup '${job.name}' abgeschlossen`);
+            notify(`${job.name}: ${t.backedUp}`);
             setTimeout(() => setBtnStates((p) => ({ ...p, [job.id]: "idle" })), 2200);
           } else {
             setProgressByJob((prev) => ({
@@ -209,7 +209,7 @@ export function App() {
                 job_id: job.id,
                 run_id: "preview",
                 phase: "backing_up",
-                current_file: "Documents/Projekt_2026.zip",
+                current_file: "Documents/Archive_2026.zip",
                 files_done: Math.round(pct * 12),
                 files_total: 1200,
                 bytes_done: pct * 10_000_000,
@@ -224,7 +224,7 @@ export function App() {
           }
         }, 380);
       } else {
-        notify(`Backup '${job.name}' gestartet`);
+        notify(`${job.name} started`);
       }
     } catch (e) {
       setBtnStates((p) => ({ ...p, [job.id]: "idle" }));
@@ -234,14 +234,13 @@ export function App() {
 
   const handleSaveJob = async (job: BackupJob) => {
     await havenApi.upsertJob(job);
-    notify(`Backup-Job '${job.name}' gespeichert`);
+    notify(job.name);
     await refreshAll();
   };
 
   const handleDeleteJob = async (jobId: string) => {
     await havenApi.deleteJob(jobId);
     setDeleteTargetJobId(null);
-    notify("Backup-Job gelöscht");
     await refreshAll();
   };
 
@@ -268,7 +267,7 @@ export function App() {
       destination,
       conflict,
     });
-    notify(`${res.restored_files} Datei(en) erfolgreich nach ${destination} wiederhergestellt`);
+    notify(`${res.restored_files} ${t.files} → ${destination}`);
   };
 
   const handleUpdateSetting = async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
@@ -277,7 +276,6 @@ export function App() {
     setSettings(next);
     try {
       await havenApi.saveSettings(next);
-      notify("Einstellungen gespeichert");
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), "err");
     }
@@ -291,8 +289,8 @@ export function App() {
       setUpdateBtnState("done");
       notify(
         info.update_available
-          ? `Neue Version v${info.latest_version} verfügbar!`
-          : `Haven v${info.current_version} ist aktuell.`
+          ? `v${info.latest_version}`
+          : `Haven v${info.current_version} — up to date`
       );
       setTimeout(() => setUpdateBtnState("idle"), 2400);
     } catch (e) {
@@ -310,11 +308,10 @@ export function App() {
         if (update) {
           await update.downloadAndInstall();
           setUpdateBtnState("done");
-          notify("Update installiert — Haven startet neu…");
           return;
         }
       } catch {
-        // Fallback to GitHub Release URL
+        // Fallback to release URL
       } finally {
         setUpdateBtnState("idle");
       }
@@ -337,7 +334,7 @@ export function App() {
       a.download = res.encrypted ? "haven-settings.havenbak" : "haven-settings.json";
       a.click();
       URL.revokeObjectURL(url);
-      notify("Einstellungen exportiert");
+      notify(t.exportSettings);
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), "err");
     }
@@ -351,7 +348,7 @@ export function App() {
       let bin = "";
       buf.forEach((b) => (bin += String.fromCharCode(b)));
       const res = await havenApi.importSettings(btoa(bin), exportPassphrase || undefined);
-      notify(`${res.imported_jobs} Backup-Job(s) & Einstellungen importiert`);
+      notify(`${res.imported_jobs} job(s) imported`);
       await refreshAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "err");
@@ -369,7 +366,7 @@ export function App() {
     a.download = `haven-diagnostics-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    notify("Diagnosebericht exportiert");
+    notify(t.exportDiagnostics);
   };
 
   const filteredJobs = useMemo(
@@ -407,25 +404,23 @@ export function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[var(--haven-bg)] text-[var(--haven-text)]">
       {/* Top Application Header */}
-      <header className="sticky top-0 z-30 border-b border-[var(--haven-border)] bg-[var(--haven-surface)]/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-[var(--haven-border)] bg-[var(--haven-surface)]/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-3">
           <div className="flex items-center gap-3">
             <img
               src="/haven-logo.png"
               alt="Haven"
-              className="h-9 w-9 rounded-xl shadow-sm border border-[var(--haven-border)]"
+              className="h-9 w-9 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] p-1"
             />
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-sm font-bold tracking-tight">Haven</span>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  Daemon {daemonStatus ? formatBytes(daemonStatus.memory_bytes) : "verbunden"}
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--haven-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--haven-accent)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--haven-accent)]" />
+                  Daemon {daemonStatus ? formatBytes(daemonStatus.memory_bytes) : t.daemonConnected}
                 </span>
               </div>
-              <span className="text-[11px] text-[var(--haven-muted)]">
-                Ressourcenschonendes verschlüsseltes Backup
-              </span>
+              <span className="text-[11px] text-[var(--haven-muted)]">{t.subtitle}</span>
             </div>
           </div>
 
@@ -434,21 +429,40 @@ export function App() {
             onChange={setNav}
             reducedMotion={reducedMotion}
             items={[
-              { id: "overview", label: "Übersicht", icon: <LayoutDashboard className="h-3.5 w-3.5" /> },
-              { id: "jobs", label: "Backups", icon: <HardDrive className="h-3.5 w-3.5" />, badge: jobs.length },
-              { id: "snapshots", label: "Snapshots", icon: <Archive className="h-3.5 w-3.5" /> },
-              { id: "stats", label: "Statistiken", icon: <BarChart3 className="h-3.5 w-3.5" /> },
-              { id: "logs", label: "Protokolle", icon: <FileText className="h-3.5 w-3.5" /> },
-              { id: "settings", label: "Einstellungen", icon: <SettingsIcon className="h-3.5 w-3.5" /> },
+              { id: "overview", label: t.navOverview, icon: <LayoutDashboard className="h-3.5 w-3.5" /> },
+              { id: "jobs", label: t.navJobs, icon: <HardDrive className="h-3.5 w-3.5" />, badge: jobs.length },
+              { id: "snapshots", label: t.navSnapshots, icon: <Archive className="h-3.5 w-3.5" /> },
+              { id: "stats", label: t.navStats, icon: <BarChart3 className="h-3.5 w-3.5" /> },
+              { id: "logs", label: t.navLogs, icon: <FileText className="h-3.5 w-3.5" /> },
+              { id: "settings", label: t.navSettings, icon: <SettingsIcon className="h-3.5 w-3.5" /> },
             ]}
           />
 
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => handleUpdateSetting("language", lang === "de" ? "en" : "de")}
+              title={t.languageLabel}
+              className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] px-2.5 py-2 text-[11px] font-semibold uppercase text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+            >
+              {lang}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleUpdateSetting("theme", settings?.theme === "light" ? "dark" : "light")
+              }
+              aria-label={t.darkMode}
+              title={t.darkMode}
+              className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] p-2 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
+            >
+              {settings?.theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
               onClick={() => setAboutOpen(true)}
-              aria-label="Hilfe & Über Haven"
-              title="Hilfe & Über Haven"
+              aria-label={t.helpAbout}
+              title={t.helpAbout}
               className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] p-2 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
             >
               <HelpCircle className="h-4 w-4" />
@@ -459,10 +473,10 @@ export function App() {
                 setEditorOpen(true);
               }}
               reducedMotion={reducedMotion}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3.5 py-2 text-xs font-semibold text-slate-950 shadow-sm cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3.5 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
             >
               <Plus className="h-4 w-4" />
-              Neues Backup
+              {t.newBackup}
             </MagneticButton>
           </div>
         </div>
@@ -470,17 +484,18 @@ export function App() {
 
       {/* Update Available Banner */}
       {updateInfo?.update_available && (
-        <div className="border-b border-emerald-500/25 bg-emerald-500/10">
+        <div className="border-b border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)]">
           <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-2.5 text-xs">
-            <span className="inline-flex items-center gap-2 text-emerald-300 font-medium">
+            <span className="inline-flex items-center gap-2 text-[var(--haven-accent)] font-medium">
               <Sparkles className="h-4 w-4" />
-              Neue Haven-Version <strong>v{updateInfo.latest_version}</strong> ist verfügbar (aktuell: v{updateInfo.current_version}).
+              {t.updateBanner} <strong>v{updateInfo.latest_version}</strong> {t.updateAvailableText} v
+              {updateInfo.current_version}).
             </span>
             <ButtonToProgress
               state={updateBtnState}
-              idleLabel="Jetzt aktualisieren"
-              runningLabel="Lade Update…"
-              doneLabel="Aktualisiert"
+              idleLabel={t.updateNow}
+              runningLabel={t.updateLoading}
+              doneLabel={t.updateDone}
               onClick={handleInstallUpdate}
               icon={<Download className="h-3.5 w-3.5" />}
               reducedMotion={reducedMotion}
@@ -491,7 +506,6 @@ export function App() {
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-6 space-y-6">
-        {/* OVERVIEW TAB */}
         {nav === "overview" && (
           <SkeletonHandoff
             loading={loading}
@@ -508,34 +522,34 @@ export function App() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {[
                   {
-                    label: "Gesicherte Daten",
+                    label: t.kpiProtectedData,
                     value: formatBytes(stats?.total_original_bytes ?? 0),
-                    sub: `${stats?.total_snapshots ?? 0} Snapshots aktiv`,
-                    icon: <FolderArchive className="h-4 w-4 text-emerald-400" />,
+                    sub: `${stats?.total_snapshots ?? 0} ${t.kpiSnapshotsActive}`,
+                    icon: <FolderArchive className="h-4 w-4 text-[var(--haven-accent)]" />,
                   },
                   {
-                    label: "Deduplizierungs-Ersparnis",
+                    label: t.kpiDedupSavings,
                     value: `${(stats?.dedup_savings_percent ?? 0).toFixed(1)} %`,
-                    sub: `${formatBytes(stats?.dedup_savings_bytes ?? 0)} eingespart`,
-                    icon: <ShieldCheck className="h-4 w-4 text-teal-400" />,
+                    sub: `${formatBytes(stats?.dedup_savings_bytes ?? 0)} ${t.kpiSaved}`,
+                    icon: <ShieldCheck className="h-4 w-4 text-[var(--haven-accent)]" />,
                   },
                   {
-                    label: "Erfolgsquote",
+                    label: t.kpiSuccessRate,
                     value: `${(stats?.success_rate_percent ?? 100).toFixed(0)} %`,
-                    sub: `${stats?.total_runs ?? 0} Läufe · ${stats?.failed_runs ?? 0} Fehler`,
-                    icon: <CheckCircle2 className="h-4 w-4 text-emerald-400" />,
+                    sub: `${stats?.total_runs ?? 0} ${t.kpiRuns} · ${stats?.failed_runs ?? 0} ${t.kpiErrors}`,
+                    icon: <CheckCircle2 className="h-4 w-4 text-[var(--haven-accent)]" />,
                   },
                   {
-                    label: "Ø Durchsatz",
+                    label: t.kpiThroughput,
                     value: formatSpeed(stats?.avg_throughput_bps ?? 0),
-                    sub: `Daemon-Laufzeit: ${daemonStatus ? formatUptime(daemonStatus.uptime_seconds) : "—"}`,
-                    icon: <Activity className="h-4 w-4 text-teal-400" />,
+                    sub: `${t.kpiDaemonUptime}: ${daemonStatus ? formatUptime(daemonStatus.uptime_seconds) : "—"}`,
+                    icon: <Activity className="h-4 w-4 text-[var(--haven-accent)]" />,
                   },
                 ].map((kpi) => (
                   <VelocityTilt
                     key={kpi.label}
                     reducedMotion={reducedMotion}
-                    className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 shadow-sm"
+                    className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5"
                   >
                     <div className="flex items-center justify-between text-xs text-[var(--haven-muted)]">
                       <span>{kpi.label}</span>
@@ -547,10 +561,9 @@ export function App() {
                 ))}
               </div>
 
-              {/* Active Running Backups */}
               {activeProgressList.length > 0 && (
-                <section className="rounded-2xl border border-emerald-500/30 bg-[var(--haven-surface)] p-5 space-y-4">
-                  <h2 className="text-sm font-semibold">Aktive Backups</h2>
+                <section className="rounded-2xl border border-[var(--haven-accent-border)] bg-[var(--haven-surface)] p-5 space-y-4">
+                  <h2 className="text-sm font-semibold">{t.activeBackups}</h2>
                   {activeProgressList.map((p) => {
                     const job = jobs.find((j) => j.id === p.job_id);
                     return (
@@ -567,7 +580,7 @@ export function App() {
                                 p.paused ? havenApi.resumeJob(p.job_id) : havenApi.pauseJob(p.job_id)
                               }
                               className="rounded-lg border border-[var(--haven-border)] p-1.5 hover:bg-white/5 cursor-pointer"
-                              title={p.paused ? "Fortsetzen" : "Pausieren"}
+                              title={p.paused ? t.resume : t.pause}
                             >
                               {p.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
                             </button>
@@ -575,20 +588,20 @@ export function App() {
                               type="button"
                               onClick={() => havenApi.cancelJob(p.job_id)}
                               className="rounded-lg border border-rose-500/30 p-1.5 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                              title="Abbrechen"
+                              title={t.cancel}
                             >
                               <Square className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--haven-surface-elevated)]">
                           <div
-                            className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-300"
+                            className="h-full rounded-full bg-[var(--haven-accent)] transition-all duration-300"
                             style={{ width: `${p.percent}%` }}
                           />
                         </div>
                         <p className="truncate text-[11px] text-[var(--haven-muted)]">
-                          {p.current_file || "Initialisiere…"}
+                          {p.current_file || t.initializing}
                         </p>
                       </div>
                     );
@@ -596,23 +609,20 @@ export function App() {
                 </section>
               )}
 
-              {/* Quick Jobs + Recent Runs */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-3">
                   <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-semibold">Backup-Jobs</h2>
+                    <h2 className="text-sm font-semibold">{t.backupJobs}</h2>
                     <button
                       type="button"
                       onClick={() => setNav("jobs")}
-                      className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                      className="text-xs text-[var(--haven-accent)] hover:underline cursor-pointer"
                     >
-                      Alle verwalten →
+                      {t.manageAll}
                     </button>
                   </div>
                   {jobs.length === 0 ? (
-                    <p className="py-8 text-center text-xs text-[var(--haven-muted)]">
-                      Noch keine Backup-Jobs angelegt. Klicke oben rechts auf „Neues Backup“.
-                    </p>
+                    <p className="py-8 text-center text-xs text-[var(--haven-muted)]">{t.noJobsHint}</p>
                   ) : (
                     jobs.slice(0, 4).map((job) => (
                       <div
@@ -623,18 +633,18 @@ export function App() {
                           <div className="flex items-center gap-2">
                             <span className="truncate text-sm font-medium">{job.name}</span>
                             {job.encryption_enabled && (
-                              <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                              <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--haven-accent)]" />
                             )}
                           </div>
                           <p className="text-[11px] text-[var(--haven-muted)]">
-                            {targetLabel(job.target.kind)} · Letzter Lauf: {formatDateTime(job.last_run_at)}
+                            {targetLabel(job.target.kind)} · {t.lastRun}: {formatDateTime(job.last_run_at)}
                           </p>
                         </div>
                         <ButtonToProgress
                           state={btnStates[job.id] ?? "idle"}
                           progress={progressByJob[job.id]?.percent ?? 0}
-                          idleLabel="Jetzt sichern"
-                          doneLabel="Gesichert"
+                          idleLabel={t.backupNow}
+                          doneLabel={t.backedUp}
                           icon={<Play className="h-3.5 w-3.5" />}
                           onClick={() => handleRunBackup(job)}
                           reducedMotion={reducedMotion}
@@ -645,11 +655,9 @@ export function App() {
                 </section>
 
                 <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-3">
-                  <h2 className="text-sm font-semibold">Letzte Aktivitäten</h2>
+                  <h2 className="text-sm font-semibold">{t.recentActivity}</h2>
                   {(stats?.recent_runs ?? []).length === 0 ? (
-                    <p className="py-8 text-center text-xs text-[var(--haven-muted)]">
-                      Noch keine abgeschlossenen Läufe.
-                    </p>
+                    <p className="py-8 text-center text-xs text-[var(--haven-muted)]">{t.noRunsYet}</p>
                   ) : (
                     (stats?.recent_runs ?? []).slice(0, 5).map((run) => (
                       <div
@@ -666,16 +674,16 @@ export function App() {
                           <span
                             className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
                               run.status === "success"
-                                ? "bg-emerald-500/15 text-emerald-400"
+                                ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
                                 : run.status === "failed"
                                 ? "bg-rose-500/15 text-rose-400"
                                 : "bg-amber-500/15 text-amber-400"
                             }`}
                           >
-                            {run.status === "success" ? "Erfolgreich" : run.status}
+                            {run.status === "success" ? t.statusSuccess : run.status}
                           </span>
                           <div className="mt-0.5 text-[11px] text-[var(--haven-muted)]">
-                            {formatBytes(run.bytes_stored)} gespeichert
+                            {formatBytes(run.bytes_stored)} {t.stored}
                           </div>
                         </div>
                       </div>
@@ -687,20 +695,17 @@ export function App() {
           </SkeletonHandoff>
         )}
 
-        {/* BACKUPS / JOBS TAB */}
         {nav === "jobs" && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h1 className="text-lg font-semibold">Backup-Jobs</h1>
-                <p className="text-xs text-[var(--haven-muted)]">
-                  Lokal/USB, SMB/NAS, SFTP & S3 — verschlüsselt und dedupliziert.
-                </p>
+                <h1 className="text-lg font-semibold">{t.backupJobs}</h1>
+                <p className="text-xs text-[var(--haven-muted)]">{t.jobsSubtitle}</p>
               </div>
               <SearchExpand
                 value={jobQuery}
                 onChange={setJobQuery}
-                placeholder="Jobs oder Pfade suchen…"
+                placeholder={t.searchJobs}
                 reducedMotion={reducedMotion}
               />
             </div>
@@ -717,14 +722,14 @@ export function App() {
                       <div className="flex items-center gap-2">
                         <h3 className="text-sm font-semibold">{job.name}</h3>
                         {job.encryption_enabled && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--haven-accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--haven-accent)]">
                             <Lock className="h-3 w-3" />
                             {job.cipher === "aes256_gcm" ? "AES-256-GCM" : "XChaCha20"}
                           </span>
                         )}
                       </div>
                       <p className="mt-1 text-xs text-[var(--haven-muted)]">
-                        {targetLabel(job.target.kind)} · {job.sources.length} Quelle(n)
+                        {targetLabel(job.target.kind)} · {job.sources.length} {t.sourcesCount}
                       </p>
                     </div>
 
@@ -740,7 +745,7 @@ export function App() {
                           <button
                             type="button"
                             onClick={onClick}
-                            aria-label="Job-Aktionen"
+                            aria-label="Job actions"
                             className="rounded-lg border border-[var(--haven-border)] p-1.5 text-[var(--haven-muted)] hover:text-[var(--haven-text)] cursor-pointer"
                           >
                             <MoreHorizontal className="h-4 w-4" />
@@ -748,7 +753,7 @@ export function App() {
                         )}
                         items={[
                           {
-                            label: "Bearbeiten",
+                            label: t.edit,
                             icon: <Edit3 className="h-3.5 w-3.5" />,
                             onClick: () => {
                               setEditingJob(job);
@@ -756,15 +761,13 @@ export function App() {
                             },
                           },
                           {
-                            label: "Integrität prüfen (Verify)",
+                            label: t.verifyIntegrity,
                             icon: <ShieldCheck className="h-3.5 w-3.5" />,
                             onClick: async () => {
                               try {
                                 const r = await havenApi.verifyJob(job.id);
                                 notify(
-                                  r.ok
-                                    ? `Verify OK: ${r.chunks_checked} Chunks intakt`
-                                    : "Integritätsfehler gefunden!",
+                                  r.ok ? `Verify OK (${r.chunks_checked} chunks)` : "Integrity error",
                                   r.ok ? "ok" : "err"
                                 );
                               } catch (e) {
@@ -773,13 +776,13 @@ export function App() {
                             },
                           },
                           {
-                            label: "Aufbewahrung bereinigen (Prune)",
+                            label: t.pruneRetention,
                             icon: <RefreshCw className="h-3.5 w-3.5" />,
                             onClick: async () => {
                               try {
                                 const r = await havenApi.pruneJob(job.id);
                                 notify(
-                                  `Bereinigt: ${r.snapshots_removed} alte Snapshots entfernt (${formatBytes(r.bytes_reclaimed)} frei)`
+                                  `Pruned ${r.snapshots_removed} snapshot(s) (${formatBytes(r.bytes_reclaimed)})`
                                 );
                                 refreshAll();
                               } catch (e) {
@@ -788,7 +791,7 @@ export function App() {
                             },
                           },
                           {
-                            label: "Job löschen…",
+                            label: t.deleteJobMenu,
                             icon: <Trash2 className="h-3.5 w-3.5" />,
                             danger: true,
                             onClick: () => setDeleteTargetJobId(job.id),
@@ -804,12 +807,12 @@ export function App() {
 
                   <div className="flex items-center justify-between pt-1">
                     <span className="text-[11px] text-[var(--haven-muted)]">
-                      Letzter Lauf: {formatDateTime(job.last_run_at)}
+                      {t.lastRun}: {formatDateTime(job.last_run_at)}
                     </span>
                     <div className="flex items-center gap-2">
                       {deleteTargetJobId === job.id && (
                         <HoldToConfirm
-                          label="Halten zum Löschen"
+                          label={t.holdToDelete}
                           onConfirm={() => handleDeleteJob(job.id)}
                           reducedMotion={reducedMotion}
                         />
@@ -817,8 +820,8 @@ export function App() {
                       <ButtonToProgress
                         state={btnStates[job.id] ?? "idle"}
                         progress={progressByJob[job.id]?.percent ?? 0}
-                        idleLabel="Jetzt sichern"
-                        doneLabel="Gesichert"
+                        idleLabel={t.backupNow}
+                        doneLabel={t.backedUp}
                         icon={<Play className="h-3.5 w-3.5" />}
                         onClick={() => handleRunBackup(job)}
                         reducedMotion={reducedMotion}
@@ -831,15 +834,14 @@ export function App() {
           </div>
         )}
 
-        {/* SNAPSHOTS & RESTORE TAB */}
         {nav === "snapshots" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <section className="lg:col-span-5 rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-4 space-y-2.5">
-              <h2 className="text-sm font-semibold px-1">Snapshots ({snapshots.length})</h2>
+              <h2 className="text-sm font-semibold px-1">
+                {t.snapshotsTitle} ({snapshots.length})
+              </h2>
               {snapshots.length === 0 ? (
-                <p className="py-10 text-center text-xs text-[var(--haven-muted)]">
-                  Keine Snapshots vorhanden.
-                </p>
+                <p className="py-10 text-center text-xs text-[var(--haven-muted)]">{t.noSnapshots}</p>
               ) : (
                 snapshots.map((s) => {
                   const active = selectedSnap?.id === s.id;
@@ -850,20 +852,20 @@ export function App() {
                       onClick={() => handleInspectSnapshot(s)}
                       className={`w-full text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
                         active
-                          ? "border-emerald-500/50 bg-emerald-500/10"
-                          : "border-[var(--haven-border)] bg-[var(--haven-bg)] hover:border-slate-500/40"
+                          ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)]"
+                          : "border-[var(--haven-border)] bg-[var(--haven-bg)] hover:border-[var(--haven-accent-border)]"
                       }`}
                     >
                       <div className="flex items-center justify-between text-xs font-semibold">
                         <span>{s.job_name}</span>
-                        <span className="font-mono text-[11px] text-emerald-400">
+                        <span className="font-mono text-[11px] text-[var(--haven-accent)]">
                           {s.id.slice(0, 8)}
                         </span>
                       </div>
                       <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--haven-muted)]">
                         <span>{formatDateTime(s.created_at)}</span>
                         <span>
-                          {s.total_files} Dateien · {formatBytes(s.total_bytes)}
+                          {s.total_files} {t.files} · {formatBytes(s.total_bytes)}
                         </span>
                       </div>
                     </button>
@@ -875,7 +877,7 @@ export function App() {
             <section className="lg:col-span-7 rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
               {!selectedSnap ? (
                 <div className="py-16 text-center text-xs text-[var(--haven-muted)]">
-                  Wähle links einen Snapshot aus, um Dateien zu durchsuchen oder wiederherzustellen.
+                  {t.selectSnapshotHint}
                 </div>
               ) : (
                 <>
@@ -883,34 +885,32 @@ export function App() {
                     <div>
                       <h2 className="text-sm font-semibold">{selectedSnap.job_name}</h2>
                       <p className="text-[11px] text-[var(--haven-muted)]">
-                        {formatDateTime(selectedSnap.created_at)} · Gespeichert:{" "}
-                        {formatBytes(selectedSnap.stored_bytes)} (Original:{" "}
-                        {formatBytes(selectedSnap.total_bytes)})
+                        {formatDateTime(selectedSnap.created_at)} · {formatBytes(selectedSnap.stored_bytes)}{" "}
+                        {t.stored} ({t.original}: {formatBytes(selectedSnap.total_bytes)})
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
                       <SearchExpand
                         value={fileQuery}
                         onChange={setFileQuery}
-                        placeholder="Dateien filtern…"
+                        placeholder={t.filterFiles}
                         reducedMotion={reducedMotion}
                       />
                       <MagneticButton
                         onClick={() => setRestoreOpen(true)}
                         reducedMotion={reducedMotion}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-3 py-2 text-xs font-semibold text-slate-950 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
-                        Wiederherstellen
+                        {t.restore}
                       </MagneticButton>
                       <HoldToConfirm
-                        label="Löschen"
-                        holdingLabel="Entfernt Snapshot…"
+                        label={t.deleteBtn}
+                        holdingLabel={t.deletingSnap}
                         onConfirm={async () => {
                           await havenApi.deleteSnapshot(selectedSnap.job_id, selectedSnap.id);
                           setSelectedSnap(null);
                           setInspectedSnap(null);
-                          notify("Snapshot gelöscht");
                           refreshAll();
                         }}
                         reducedMotion={reducedMotion}
@@ -965,11 +965,10 @@ export function App() {
           </div>
         )}
 
-        {/* STATISTICS TAB */}
         {nav === "stats" && (
           <div className="space-y-5">
             <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-              <h2 className="text-sm font-semibold">Speicherbelegung & Deduplizierung pro Job</h2>
+              <h2 className="text-sm font-semibold">{t.statsTitle}</h2>
               {Object.entries(stats?.storage_by_job ?? {}).map(([name, [orig, stored]]) => {
                 const ratio = orig > 0 ? Math.max(4, Math.min(100, (stored / orig) * 100)) : 0;
                 const savedPct = orig > 0 ? ((orig - stored) / orig) * 100 : 0;
@@ -978,13 +977,16 @@ export function App() {
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-medium">{name}</span>
                       <span className="text-[var(--haven-muted)]">
-                        {formatBytes(stored)} gespeichert / {formatBytes(orig)} original (
-                        <strong className="text-emerald-400">{savedPct.toFixed(1)} % gespart</strong>)
+                        {formatBytes(stored)} {t.stored} / {formatBytes(orig)} (
+                        <strong className="text-[var(--haven-accent)]">
+                          {savedPct.toFixed(1)} % {t.savedPct}
+                        </strong>
+                        )
                       </span>
                     </div>
-                    <div className="h-3 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div className="h-3 w-full rounded-full bg-[var(--haven-surface-elevated)] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400"
+                        className="h-full rounded-full bg-[var(--haven-accent)]"
                         style={{ width: `${ratio}%` }}
                       />
                     </div>
@@ -995,16 +997,15 @@ export function App() {
           </div>
         )}
 
-        {/* LOGS TAB */}
         {nav === "logs" && (
           <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">Daemon-Protokolle</h2>
+              <h2 className="text-sm font-semibold">{t.logsTitle}</h2>
               <div className="flex items-center gap-2">
                 <SearchExpand
                   value={logQuery}
                   onChange={setLogQuery}
-                  placeholder="Protokolle durchsuchen…"
+                  placeholder={t.searchLogs}
                   reducedMotion={reducedMotion}
                 />
                 <button
@@ -1012,7 +1013,7 @@ export function App() {
                   onClick={handleExportDiagnostics}
                   className="rounded-xl border border-[var(--haven-border)] px-3 py-2 text-xs font-medium hover:bg-white/5 cursor-pointer"
                 >
-                  Diagnose exportieren
+                  {t.exportDiagnostics}
                 </button>
               </div>
             </div>
@@ -1029,7 +1030,7 @@ export function App() {
                         ? "bg-rose-500/15 text-rose-400"
                         : entry.level === "warn"
                         ? "bg-amber-500/15 text-amber-400"
-                        : "bg-emerald-500/15 text-emerald-400"
+                        : "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
                     }`}
                   >
                     {entry.level}
@@ -1041,72 +1042,90 @@ export function App() {
           </section>
         )}
 
-        {/* SETTINGS TAB */}
         {nav === "settings" && settings && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-              <h2 className="text-sm font-semibold">Daemon, Autostart & Darstellung</h2>
+              <h2 className="text-sm font-semibold">{t.settingsDaemonTitle}</h2>
               <ToggleSquash
                 checked={settings.autostart_daemon}
                 onChange={(v) => handleUpdateSetting("autostart_daemon", v)}
-                label="Daemon automatisch mit dem System starten"
-                description="Läuft ressourcenschonend im Hintergrund (~10 MB RAM), auch wenn das UI geschlossen ist."
+                label={t.autostartDaemon}
+                description={t.autostartDaemonDesc}
                 reducedMotion={reducedMotion}
               />
               <ToggleSquash
                 checked={settings.autostart_tray}
                 onChange={(v) => handleUpdateSetting("autostart_tray", v)}
-                label="System-Tray-Icon automatisch starten"
-                description="Zeigt Status, Benachrichtigungen und Schnellzugriff in der Taskleiste."
+                label={t.autostartTray}
+                description={t.autostartTrayDesc}
                 reducedMotion={reducedMotion}
               />
               <ToggleSquash
                 checked={settings.theme === "dark"}
                 onChange={(v) => handleUpdateSetting("theme", v ? "dark" : "light")}
-                label="Dunkles Design (Dark Mode)"
-                description="Wechselt zwischen dunklem Obsidian-Slate und hellem Design."
+                label={t.darkMode}
+                description={t.darkModeDesc}
                 reducedMotion={reducedMotion}
               />
               <ToggleSquash
                 checked={settings.reduced_motion}
                 onChange={(v) => handleUpdateSetting("reduced_motion", v)}
-                label="Bewegungen & Animationen reduzieren"
-                description="Deaktiviert Tilt, Squash und Feder-Effekte (respektiert zusätzlich Windows-Einstellung)."
+                label={t.reducedMotion}
+                description={t.reducedMotionDesc}
                 reducedMotion={reducedMotion}
               />
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--haven-border)]">
+                <span className="text-sm font-medium">{t.languageLabel}</span>
+                <div className="inline-flex rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] p-0.5 text-xs">
+                  {(["de", "en"] as const).map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => handleUpdateSetting("language", code)}
+                      className={`rounded-md px-3 py-1 font-medium cursor-pointer ${
+                        lang === code
+                          ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
+                          : "text-[var(--haven-muted)]"
+                      }`}
+                    >
+                      {code === "de" ? "Deutsch" : "English"}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </section>
 
             <section className="rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-              <h2 className="text-sm font-semibold">Benachrichtigungen & In-App-Updates</h2>
+              <h2 className="text-sm font-semibold">{t.settingsNotifTitle}</h2>
               <ToggleSquash
                 checked={settings.check_updates_automatically}
                 onChange={(v) => handleUpdateSetting("check_updates_automatically", v)}
-                label="Automatisch nach neuen Versionen suchen"
-                description="Prüft regelmäßig GitHub Releases auf neue Haven-Versionen."
+                label={t.autoCheckUpdates}
+                description={t.autoCheckUpdatesDesc}
                 reducedMotion={reducedMotion}
               />
               <ToggleSquash
                 checked={settings.notify_on_update}
                 onChange={(v) => handleUpdateSetting("notify_on_update", v)}
-                label="Bei neuer Version benachrichtigen"
-                description="Zeigt eine Windows/Linux-Benachrichtigung, sobald ein Update bereitsteht."
+                label={t.notifyUpdate}
+                description={t.notifyUpdateDesc}
                 reducedMotion={reducedMotion}
               />
               <ToggleSquash
                 checked={settings.notify_on_failure}
                 onChange={(v) => handleUpdateSetting("notify_on_failure", v)}
-                label="Bei Backup-Fehlern benachrichtigen"
+                label={t.notifyFailure}
                 reducedMotion={reducedMotion}
               />
               <div className="pt-2 flex items-center justify-between border-t border-[var(--haven-border)]">
                 <span className="text-xs text-[var(--haven-muted)]">
-                  Installierte Version: <strong>v{daemonStatus?.version ?? "0.1.0"}</strong>
+                  {t.installedVersion}: <strong>v{daemonStatus?.version ?? "0.1.0"}</strong>
                 </span>
                 <ButtonToProgress
                   state={updateBtnState}
-                  idleLabel="Nach Updates suchen"
-                  runningLabel="Prüfe GitHub…"
-                  doneLabel="Geprüft"
+                  idleLabel={t.checkUpdates}
+                  runningLabel={t.checkingGithub}
+                  doneLabel={t.checked}
                   icon={<RefreshCw className="h-3.5 w-3.5" />}
                   onClick={handleCheckUpdates}
                   reducedMotion={reducedMotion}
@@ -1115,22 +1134,20 @@ export function App() {
             </section>
 
             <section className="lg:col-span-2 rounded-2xl border border-[var(--haven-border)] bg-[var(--haven-surface)] p-5 space-y-4">
-              <h2 className="text-sm font-semibold">Einstellungen exportieren & importieren</h2>
-              <p className="text-xs text-[var(--haven-muted)]">
-                Sichere alle Backup-Jobs und Einstellungen für einen PC-Umzug — optional verschlüsselt mit Passwort.
-              </p>
+              <h2 className="text-sm font-semibold">{t.exportImportTitle}</h2>
+              <p className="text-xs text-[var(--haven-muted)]">{t.exportImportDesc}</p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
                 <input
                   type="password"
                   value={exportPassphrase}
                   onChange={(e) => setExportPassphrase(e.target.value)}
-                  placeholder="Optionales Passwort für verschlüsselten Export/Import"
-                  className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-xs text-[var(--haven-text)] focus:border-emerald-500/60 focus:outline-none"
+                  placeholder={t.exportPassPlaceholder}
+                  className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-3 py-2 text-xs text-[var(--haven-text)] focus:border-[var(--haven-accent)] focus:outline-none"
                 />
                 <ToggleSquash
                   checked={exportIncludeSecrets}
                   onChange={setExportIncludeSecrets}
-                  label="Zugangsdaten & Passphrases einschließen"
+                  label={t.includeSecrets}
                   reducedMotion={reducedMotion}
                 />
               </div>
@@ -1138,14 +1155,14 @@ export function App() {
                 <MagneticButton
                   onClick={handleExportSettings}
                   reducedMotion={reducedMotion}
-                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-semibold text-slate-950 cursor-pointer"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-4 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Einstellungen exportieren
+                  {t.exportSettings}
                 </MagneticButton>
                 <label className="inline-flex items-center gap-2 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-bg)] px-4 py-2 text-xs font-medium hover:bg-white/5 cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
-                  Einstellungen importieren
+                  {t.importSettings}
                   <input
                     type="file"
                     accept=".json,.havenbak"
@@ -1159,7 +1176,6 @@ export function App() {
         )}
       </main>
 
-      {/* Modals (native <dialog> with showModal) */}
       <JobEditorModal
         open={editorOpen}
         initialJob={editingJob}
@@ -1172,6 +1188,7 @@ export function App() {
         open={restoreOpen}
         snapshotId={selectedSnap?.id ?? ""}
         selectedPaths={selectedFiles}
+        t={t}
         onClose={() => setRestoreOpen(false)}
         onRestore={handleRestore}
         reducedMotion={reducedMotion}
@@ -1180,11 +1197,11 @@ export function App() {
       <HelpAboutModal
         open={aboutOpen}
         daemonStatus={daemonStatus}
+        t={t}
         onClose={() => setAboutOpen(false)}
         onExportDiagnostics={handleExportDiagnostics}
       />
 
-      {/* Toast Feedback */}
       {toast && (
         <div
           role="status"
@@ -1192,7 +1209,7 @@ export function App() {
           className={`fixed bottom-5 right-5 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl ${
             toast.kind === "err"
               ? "border-rose-500/40 bg-rose-950/90 text-rose-200"
-              : "border-emerald-500/40 bg-slate-900/95 text-emerald-200"
+              : "border-[var(--haven-accent-border)] bg-[var(--haven-surface-elevated)] text-[var(--haven-text)]"
           }`}
         >
           {toast.text}

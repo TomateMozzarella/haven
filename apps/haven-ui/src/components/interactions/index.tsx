@@ -53,10 +53,10 @@ export function ToggleSquash({
         onPointerUp={() => setPressed(false)}
         onPointerLeave={() => setPressed(false)}
         onClick={() => !disabled && onChange(!checked)}
-        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 ${
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--haven-accent)] ${
           checked
-            ? "bg-emerald-500 border-emerald-400/50"
-            : "bg-slate-700/70 border-slate-600/50"
+            ? "bg-[var(--haven-accent)] border-[var(--haven-accent-border)]"
+            : "bg-slate-600/45 border-[var(--haven-border)]"
         } ${disabled ? "opacity-50 cursor-not-allowed" : ""}`}
       >
         <motion.span
@@ -78,7 +78,7 @@ export function ToggleSquash({
   );
 }
 
-/* 2. HOLD TO CONFIRM — press-and-hold destructive action with radial fill */
+/* 2. HOLD TO CONFIRM — press-and-hold destructive action with fill */
 export function HoldToConfirm({
   onConfirm,
   label,
@@ -144,11 +144,11 @@ export function HoldToConfirm({
       onKeyUp={() => stopHold(true)}
       animate={shook && !reduced ? { x: [0, -4, 4, -3, 2, 0] } : { x: 0 }}
       transition={{ duration: 0.28 }}
-      className={`relative overflow-hidden inline-flex items-center justify-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/15 select-none cursor-pointer ${className}`}
+      className={`relative overflow-hidden inline-flex items-center justify-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-500/15 select-none cursor-pointer ${className}`}
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 bg-rose-500/35 transition-none"
+        className="pointer-events-none absolute inset-y-0 left-0 bg-rose-500/30 transition-none"
         style={{ width: `${progress * 100}%` }}
       />
       <span className="relative z-10">{holding ? holdingLabel : label}</span>
@@ -243,7 +243,7 @@ export function TabPillGlide<T extends string>({
             onClick={() => onChange(item.id)}
             className={`relative inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
               active
-                ? "text-emerald-300"
+                ? "text-[var(--haven-accent)]"
                 : "text-[var(--haven-muted)] hover:text-[var(--haven-text)]"
             }`}
           >
@@ -251,14 +251,14 @@ export function TabPillGlide<T extends string>({
               <motion.span
                 layoutId={reduced ? undefined : layoutId}
                 transition={SPRING_SNAPPY}
-                className="absolute inset-0 rounded-lg bg-emerald-500/15 border border-emerald-500/25"
+                className="absolute inset-0 rounded-lg bg-[var(--haven-accent-soft)] border border-[var(--haven-accent-border)]"
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5">
               {item.icon}
               {item.label}
               {item.badge !== undefined && item.badge > 0 && (
-                <span className="ml-0.5 rounded-full bg-emerald-500/20 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-300">
+                <span className="ml-0.5 rounded-full bg-[var(--haven-accent-soft)] px-1.5 py-0.2 text-[10px] font-semibold text-[var(--haven-accent)]">
                   {item.badge}
                 </span>
               )}
@@ -270,7 +270,7 @@ export function TabPillGlide<T extends string>({
   );
 }
 
-/* 5. SKELETON HANDOFF — seamless crossfade from shimmer skeleton to content */
+/* 5. SKELETON HANDOFF — seamless crossfade from skeleton to content */
 export function SkeletonHandoff({
   loading,
   skeleton,
@@ -290,17 +290,17 @@ export function SkeletonHandoff({
           key="skeleton"
           initial={{ opacity: 0.7 }}
           animate={{ opacity: 1 }}
-          exit={reduced ? { opacity: 0 } : { opacity: 0, filter: "blur(4px)" }}
-          transition={{ duration: 0.18 }}
+          exit={reduced ? { opacity: 0 } : { opacity: 0 }}
+          transition={{ duration: 0.16 }}
         >
           {skeleton}
         </motion.div>
       ) : (
         <motion.div
           key="content"
-          initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4, filter: "blur(3px)" }}
-          animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-          transition={{ duration: 0.24, ease: "easeOut" }}
+          initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: "easeOut" }}
         >
           {children}
         </motion.div>
@@ -317,7 +317,7 @@ export function ButtonToProgress({
   progress = 0,
   idleLabel,
   runningLabel,
-  doneLabel = "Fertig",
+  doneLabel = "Done",
   onClick,
   icon,
   className = "",
@@ -343,16 +343,16 @@ export function ButtonToProgress({
       transition={SPRING_GENTLE}
       className={`relative overflow-hidden inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
         state === "done"
-          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+          ? "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)] border border-[var(--haven-accent-border)]"
           : state === "running"
-          ? "bg-slate-800 text-slate-100 border border-emerald-500/30 min-w-[140px]"
-          : "bg-emerald-500 hover:bg-emerald-400 text-slate-950 border border-transparent"
+          ? "bg-[var(--haven-surface-elevated)] text-[var(--haven-text)] border border-[var(--haven-accent-border)] min-w-[140px]"
+          : "bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] text-[var(--haven-accent-ink)] border border-transparent"
       } ${className}`}
     >
       {state === "running" && (
         <motion.span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 bg-emerald-500/30"
+          className="pointer-events-none absolute inset-y-0 left-0 bg-[var(--haven-accent-soft)]"
           initial={{ width: "0%" }}
           animate={{ width: `${Math.max(8, Math.min(100, progress))}%` }}
           transition={{ duration: 0.25 }}
@@ -367,13 +367,13 @@ export function ButtonToProgress({
         )}
         {state === "running" && (
           <>
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--haven-accent)]" />
             {runningLabel ?? `${Math.round(progress)}%`}
           </>
         )}
         {state === "done" && (
           <>
-            <Check className="h-3.5 w-3.5 text-emerald-400" />
+            <Check className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
             {doneLabel}
           </>
         )}
@@ -491,7 +491,7 @@ export function SearchExpand({
       layout={!reduced}
       transition={SPRING_SNAPPY}
       className={`inline-flex items-center overflow-hidden rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)] transition-colors ${
-        isOpen ? "w-64 px-2.5 py-1.5 border-emerald-500/40" : "w-9 h-9 justify-center hover:border-slate-500/50"
+        isOpen ? "w-64 px-2.5 py-1.5 border-[var(--haven-accent-border)]" : "w-9 h-9 justify-center hover:border-[var(--haven-accent-border)]"
       }`}
     >
       <button

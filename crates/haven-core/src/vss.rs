@@ -62,7 +62,10 @@ impl VssGuard {
         };
         let s = original.to_string_lossy();
         if s.len() >= 3 && &s[1..3] == ":\\" {
-            return root.join(&s[3..]);
+            let candidate = root.join(&s[3..]);
+            if candidate.exists() {
+                return candidate;
+            }
         }
         original.to_path_buf()
     }

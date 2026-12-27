@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/main.tsx","./src/types.ts","./src/components/HelpAboutModal.tsx","./src/components/JobEditorModal.tsx","./src/components/RestoreModal.tsx","./src/components/interactions/index.tsx","./src/lib/format.ts","./src/lib/ipc.ts"],"version":"5.9.3"}
+{"root":["./src/App.tsx","./src/main.tsx","./src/types.ts","./src/components/HelpAboutModal.tsx","./src/components/JobEditorModal.tsx","./src/components/RestoreModal.tsx","./src/components/interactions/index.tsx","./src/lib/format.ts","./src/lib/i18n.ts","./src/lib/ipc.ts"],"version":"5.9.3"}

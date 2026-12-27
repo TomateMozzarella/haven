@@ -209,7 +209,8 @@ pub async fn run_backup(
             .unwrap_or_else(|| format!("source_{src_idx}"));
 
         if src_path.is_file() {
-            if filter.should_include(&src_path) {
+            let rel_name = Path::new(&root_label);
+            if filter.should_include(rel_name) {
                 let meta = std::fs::metadata(&src_path)?;
                 let size = meta.len();
                 total_bytes = total_bytes.saturating_add(size);
@@ -227,17 +228,14 @@ pub async fn run_backup(
 
         for entry in WalkDir::new(&src_path).follow_links(false).into_iter().flatten() {
             let p = entry.path();
-            if !filter.should_include(p) {
+            let rel_path_obj = p.strip_prefix(&src_path).unwrap_or(p);
+            if !rel_path_obj.as_os_str().is_empty() && !filter.should_include(rel_path_obj) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            let rel = p
-                .strip_prefix(&src_path)
-                .unwrap_or(p)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = rel_path_obj.to_string_lossy().replace('\\', "/");
             let snap_path = if rel.is_empty() {
                 root_label.clone()
             } else {

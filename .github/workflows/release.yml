@@ -68,14 +68,28 @@ jobs:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-      - name: Create GitHub Release
+      - name: Extract Changelog Notes for Release
+        id: changelog
+        shell: python3 {0}
+        run: |
+          import os, re
+          tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          pattern = rf"^## \[{re.escape(tag)}\].*?\n(.*?)(?=\n## \[|\Z)"
+          m = re.search(pattern, text, flags=re.M | re.S)
+          notes = m.group(1).strip() if m else f"Release v{tag}"
+          with open("release_notes.md", "w", encoding="utf-8") as f:
+              f.write(notes + "\n\n---\nFull history: [CHANGELOG.md](https://github.com/TomateMozzarella/haven/blob/main/CHANGELOG.md)\n")
+      - name: Create GitHub Release with Changelog
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: release_notes.md
+          generate_release_notes: false
           files: |
             artifacts/*.exe
             artifacts/*.tar.gz
