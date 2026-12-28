@@ -8,6 +8,12 @@ use serde::{Deserialize, Serialize};
 pub struct DaemonStatusInfo {
     pub version: String,
     pub platform: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub data_dir: String,
+    #[serde(default)]
+    pub logs_dir: String,
     pub uptime_seconds: u64,
     pub memory_bytes: u64,
     pub active_jobs: Vec<String>,

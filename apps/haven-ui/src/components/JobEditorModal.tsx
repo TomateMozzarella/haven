@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   FolderOpen,
@@ -18,6 +17,7 @@ import type { Dict } from "../lib/i18n";
 import { CheckmarkDraw, TabPillGlide, ToggleSquash } from "./interactions";
 
 type WizardStep = 1 | 2 | 3;
+type Step1Pane = "source" | "target";
 
 function defaultTargetOf(kind: StorageTarget["kind"]): StorageTarget {
   if (kind === "local") {
@@ -122,6 +122,21 @@ function shortTargetLabel(kind: StorageTarget["kind"], t: Dict): string {
   }
 }
 
+function targetSummary(target: StorageTarget, t: Dict): string {
+  switch (target.kind) {
+    case "local":
+      return target.path.trim() || "—";
+    case "smb":
+      return target.share_path.trim() || "—";
+    case "sftp":
+      return target.host.trim() ? `${target.host}:${target.port}` : "—";
+    case "s3":
+      return target.bucket.trim() ? `s3://${target.bucket}` : "—";
+    case "web_dav":
+      return target.url.trim() || shortTargetLabel(target.kind, t);
+  }
+}
+
 function suggestJobName(sources: string[], targetKind: StorageTarget["kind"], t: Dict): string {
   const first = sources.map(extractFolderBasename).find(Boolean);
   if (!first) return "";
@@ -136,6 +151,7 @@ function TargetFields({
   t,
   reducedMotion,
   inputCls,
+  secondaryBtnCls,
   layoutId,
   showUsbOptions = true,
 }: {
@@ -144,6 +160,7 @@ function TargetFields({
   t: Dict;
   reducedMotion: boolean;
   inputCls: string;
+  secondaryBtnCls: string;
   layoutId: string;
   showUsbOptions?: boolean;
 }) {
@@ -168,7 +185,7 @@ function TargetFields({
       {target.kind === "local" && (
         <div className="space-y-3">
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.targetPath}
             </label>
             <div className="flex gap-2">
@@ -184,17 +201,17 @@ function TargetFields({
                   const picked = await pickDirectory(t.targetPath);
                   if (picked) onChange({ ...target, path: picked });
                 }}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface-elevated)] px-3 text-xs font-medium hover:bg-white/10 cursor-pointer"
+                className={secondaryBtnCls}
               >
-                <FolderOpen className="h-3.5 w-3.5" />
+                <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                 {t.browse}
               </button>
             </div>
           </div>
           {showUsbOptions && (
-            <div className="space-y-3 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/40 p-3.5">
+            <div className="space-y-3 rounded-xl border border-slate-200/90 dark:border-white/10 bg-slate-50/70 dark:bg-slate-900/50 p-3.5">
               <div>
-                <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                   {t.usbVolumeLabel}
                 </label>
                 <input
@@ -219,7 +236,7 @@ function TargetFields({
       {target.kind === "smb" && (
         <div className="grid grid-cols-2 gap-3">
           <div className="col-span-2">
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.smbShareLabel}
             </label>
             <input
@@ -230,7 +247,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.usernameOpt}
             </label>
             <input
@@ -240,7 +257,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.passwordOpt}
             </label>
             <input
@@ -256,7 +273,7 @@ function TargetFields({
       {target.kind === "sftp" && (
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.host}
             </label>
             <input
@@ -267,7 +284,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.port}
             </label>
             <input
@@ -278,7 +295,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.username}
             </label>
             <input
@@ -288,7 +305,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.passwordOpt}
             </label>
             <input
@@ -299,7 +316,7 @@ function TargetFields({
             />
           </div>
           <div className="col-span-2">
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.sshKeyPath}
             </label>
             <div className="flex gap-2">
@@ -315,14 +332,14 @@ function TargetFields({
                   const picked = await pickFile(t.sshKeyPath);
                   if (picked) onChange({ ...target, private_key_path: picked });
                 }}
-                className="shrink-0 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface-elevated)] px-3 text-xs font-medium hover:bg-white/10 cursor-pointer"
+                className={secondaryBtnCls}
               >
                 {t.browse}
               </button>
             </div>
           </div>
           <div className="col-span-2">
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.remotePath}
             </label>
             <input
@@ -337,7 +354,7 @@ function TargetFields({
       {target.kind === "s3" && (
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.s3Endpoint}
             </label>
             <input
@@ -348,7 +365,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.s3Region}
             </label>
             <input
@@ -358,7 +375,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.s3Bucket}
             </label>
             <input
@@ -368,7 +385,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.s3Prefix}
             </label>
             <input
@@ -378,7 +395,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.s3AccessKey}
             </label>
             <input
@@ -388,7 +405,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.s3SecretKey}
             </label>
             <input
@@ -412,7 +429,7 @@ function TargetFields({
       {target.kind === "web_dav" && (
         <div className="grid grid-cols-2 gap-3">
           <div className="col-span-2">
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.webdavUrl}
             </label>
             <input
@@ -423,7 +440,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.username}
             </label>
             <input
@@ -433,7 +450,7 @@ function TargetFields({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
               {t.passwordToken}
             </label>
             <input
@@ -467,6 +484,7 @@ export function JobEditorModal({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState<WizardStep>(1);
+  const [step1Pane, setStep1Pane] = useState<Step1Pane>("source");
   const [maxReachedStep, setMaxReachedStep] = useState<WizardStep>(1);
   const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
   const [job, setJob] = useState<BackupJob>(() => initialJob ?? createEmptyJob());
@@ -477,6 +495,7 @@ export function JobEditorModal({
   const [saving, setSaving] = useState(false);
 
   const isEditing = Boolean(initialJob);
+  const isDe = t.close === "Schließen";
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -484,6 +503,7 @@ export function JobEditorModal({
     if (open) {
       setJob(initialJob ? structuredClone(initialJob) : createEmptyJob());
       setStep(1);
+      setStep1Pane("source");
       setMaxReachedStep(initialJob ? 3 : 1);
       setNameManuallyEdited(Boolean(initialJob?.name?.trim()));
       setTestResult(null);
@@ -607,36 +627,42 @@ export function JobEditorModal({
     { id: 3, label: t.wizardStep3 },
   ];
 
+  // High-contrast crisp Synvero-style modal inputs & cards
   const inputCls =
-    "glass-surface h-10 w-full rounded-xl px-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20 transition";
+    "h-10 w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900/80 px-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20 transition";
+
+  const secondaryBtnCls =
+    "inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900/80 px-4 text-sm font-medium text-slate-800 dark:text-slate-100 hover:border-sky-500/50 hover:bg-slate-50 dark:hover:bg-slate-800/80 transition cursor-pointer";
+
+  const sectionCardCls =
+    "rounded-2xl border border-slate-200/90 dark:border-white/10 bg-slate-50/60 dark:bg-slate-900/45 p-4";
+
+  const sourcePreview =
+    job.sources.map((s) => s.trim()).filter(Boolean).join(", ") || "—";
 
   return (
     <dialog ref={dialogRef} aria-labelledby="job-editor-title" onClose={onClose}>
       <form
         onSubmit={handleSubmit}
-        className="glass-card flex flex-col rounded-2xl shadow-2xl overflow-hidden w-[min(94vw,760px)] h-[min(86vh,660px)]"
+        className="flex flex-col rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white dark:bg-[#161e2b] shadow-2xl overflow-hidden w-[min(94vw,760px)] h-[min(86vh,650px)]"
       >
-        {/* Fixed Header */}
-        <div className="shrink-0 flex items-center justify-between border-b border-[var(--haven-border)] px-6 py-4">
-          <div>
-            <h1 id="job-editor-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
+        {/* Clean High-Contrast Header + Compact Pill Stepper (Synvero-style) */}
+        <div className="shrink-0 border-b border-slate-200/80 dark:border-white/8 px-6 pt-5 pb-4 space-y-3.5">
+          <div className="flex items-center justify-between gap-3">
+            <h1 id="job-editor-title" className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               {isEditing ? t.editorEditTitle : t.editorNewTitle}
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{t.editorSubtitle}</p>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t.close}
+              className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-white/12 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.close}
-            className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-white/12 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
 
-        {/* Fixed 3-Step Indicator Bar */}
-        <div className="shrink-0 border-b border-[var(--haven-border)] bg-[var(--haven-bg)]/45 px-6 py-3">
-          <div className="grid grid-cols-3 gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {steps.map((s) => {
               const active = step === s.id;
               const completed = step > s.id;
@@ -647,32 +673,25 @@ export function JobEditorModal({
                   type="button"
                   disabled={!clickable}
                   onClick={() => clickable && setStep(s.id)}
-                  className={`flex h-10 items-center gap-2.5 rounded-xl border px-3 text-left transition-colors ${
+                  className={`inline-flex h-9 items-center gap-2 rounded-full px-3.5 text-xs font-semibold transition-colors ${
                     active
-                      ? "border-sky-600 bg-sky-600 text-white shadow-xs"
+                      ? "bg-sky-600 text-white shadow-xs"
                       : completed
-                        ? "glass-surface text-slate-900 dark:text-slate-100 hover:border-sky-600/40 cursor-pointer"
+                        ? "bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-700 cursor-pointer"
                         : clickable
-                          ? "border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
-                          : "border-transparent text-slate-400 dark:text-slate-500 cursor-not-allowed"
+                          ? "bg-slate-100/80 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          : "bg-slate-100/70 dark:bg-slate-800/40 text-slate-400 dark:text-slate-500 cursor-not-allowed"
                   }`}
                 >
-                  <span
-                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
-                      active
-                        ? "bg-white/20 text-white"
-                        : completed
-                          ? "bg-emerald-600/15 text-emerald-600 dark:text-emerald-400"
-                          : "border border-[var(--haven-border)] text-slate-500 dark:text-slate-400"
-                    }`}
-                  >
-                    {completed ? (
-                      <CheckmarkDraw className="h-3 w-3" reducedMotion={reducedMotion} />
-                    ) : (
-                      s.id
-                    )}
+                  {completed && (
+                    <CheckmarkDraw
+                      className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                      reducedMotion={reducedMotion}
+                    />
+                  )}
+                  <span>
+                    {s.id}. {s.label}
                   </span>
-                  <span className="truncate text-sm font-medium">{s.label}</span>
                 </button>
               );
             })}
@@ -680,68 +699,12 @@ export function JobEditorModal({
         </div>
 
         {/* Fixed-Height Scrollable Body */}
-        <div ref={bodyRef} className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5 thin-scroll">
-          {/* STEP 1: Sources, Auto-Name & Destination */}
+        <div ref={bodyRef} className="thin-scroll flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
+          {/* STEP 1: Job Name + Focused Source / Target Switcher Card (Synvero-style) */}
           {step === 1 && (
             <>
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-[var(--haven-text)] flex items-center gap-1.5">
-                    <FolderPlus className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
-                    {t.sourceFoldersLabel}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => updateSources([...job.sources, ""])}
-                    className="text-xs font-medium text-[var(--haven-accent)] hover:underline cursor-pointer"
-                  >
-                    {t.addPath}
-                  </button>
-                </div>
-                <div className="space-y-2">
-                  {job.sources.map((src, idx) => (
-                    <div key={idx} className="flex gap-2">
-                      <input
-                        value={src}
-                        onChange={(e) => {
-                          const next = [...job.sources];
-                          next[idx] = e.target.value;
-                          updateSources(next);
-                        }}
-                        placeholder={t.sourcePlaceholder}
-                        className={inputCls}
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const picked = await pickDirectory(t.sourceFoldersLabel);
-                          if (picked) {
-                            const next = [...job.sources];
-                            next[idx] = picked;
-                            updateSources(next);
-                          }
-                        }}
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface-elevated)] px-3 text-xs font-medium hover:bg-white/10 cursor-pointer"
-                      >
-                        <FolderOpen className="h-3.5 w-3.5" />
-                        {t.browse}
-                      </button>
-                      {job.sources.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => updateSources(job.sources.filter((_, i) => i !== idx))}
-                          className="rounded-lg border border-[var(--haven-border)] px-2.5 text-xs text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
               <div>
-                <label className="block text-xs font-semibold text-[var(--haven-text)] mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
                   {t.jobNameLabel}
                 </label>
                 <input
@@ -755,91 +718,222 @@ export function JobEditorModal({
                   placeholder={t.jobNamePlaceholder}
                   className={inputCls}
                 />
-                <p className="text-[11px] text-[var(--haven-muted)] mt-1">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                   {t.wizardAutoNameHint}
                 </p>
               </div>
 
-              <div className="border-t border-[var(--haven-border)] pt-4 space-y-3.5">
-                <p className="text-xs font-semibold text-[var(--haven-text)]">{t.tabTarget}</p>
-                <TargetFields
-                  target={job.target}
-                  onChange={updateTarget}
-                  t={t}
-                  reducedMotion={reducedMotion}
-                  inputCls={inputCls}
-                  layoutId="wizard-primary-target"
-                />
-
-                <div className="flex items-center gap-3 pt-1">
+              <div className={`${sectionCardCls} space-y-4`}>
+                {/* 2-Card Focus Selector: 1. SOURCE | 2. TARGET */}
+                <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={handleTest}
-                    disabled={testing}
-                    className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface-elevated)] px-3.5 py-2 text-xs font-medium hover:bg-white/10 cursor-pointer"
+                    onClick={() => setStep1Pane("source")}
+                    className={`rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                      step1Pane === "source"
+                        ? "border-sky-500 bg-white dark:bg-slate-900 shadow-xs ring-2 ring-sky-500/15"
+                        : "border-slate-200/90 dark:border-white/10 bg-white/60 dark:bg-slate-900/40 hover:border-slate-300 dark:hover:border-white/20"
+                    }`}
                   >
-                    {testing ? t.testingConnection : t.testConnection}
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      1. {isDe ? "QUELLE" : "SOURCE"}
+                    </div>
+                    <div className="mt-1 truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                      {sourcePreview}
+                    </div>
                   </button>
-                  {testResult && (
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-xs ${
-                        testResult.ok ? "text-[var(--haven-accent)]" : "text-rose-400"
-                      }`}
-                    >
-                      {testResult.ok && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
-                      {testResult.msg}
-                    </span>
-                  )}
-                </div>
-              </div>
 
-              {/* Optional 3-2-1 Secondary Replication */}
-              <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/40 p-4 space-y-3">
-                <ToggleSquash
-                  checked={Boolean(job.replication_target)}
-                  onChange={(enabled) => {
-                    setRepTestResult(null);
-                    setJob({
-                      ...job,
-                      replication_target: enabled ? defaultTargetOf("s3") : null,
-                    });
-                  }}
-                  label={t.replicationTitle}
-                  description={t.replicationDesc}
-                  reducedMotion={reducedMotion}
-                />
-                {job.replication_target && (
-                  <div className="pt-2 border-t border-[var(--haven-border)] space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => setStep1Pane("target")}
+                    className={`rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                      step1Pane === "target"
+                        ? "border-sky-500 bg-white dark:bg-slate-900 shadow-xs ring-2 ring-sky-500/15"
+                        : "border-slate-200/90 dark:border-white/10 bg-white/60 dark:bg-slate-900/40 hover:border-slate-300 dark:hover:border-white/20"
+                    }`}
+                  >
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      2. {isDe ? "ZIEL" : "TARGET"} ({shortTargetLabel(job.target.kind, t)})
+                    </div>
+                    <div className="mt-1 truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                      {targetSummary(job.target, t)}
+                    </div>
+                  </button>
+                </div>
+
+                {/* Active Pane: SOURCE */}
+                {step1Pane === "source" && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                        <FolderPlus className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                        {t.sourceFoldersLabel}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => updateSources([...job.sources, ""])}
+                        className="text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                      >
+                        {t.addPath}
+                      </button>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {job.sources.map((src, idx) => (
+                        <div key={idx} className="flex gap-2">
+                          <input
+                            value={src}
+                            onChange={(e) => {
+                              const next = [...job.sources];
+                              next[idx] = e.target.value;
+                              updateSources(next);
+                            }}
+                            placeholder={t.sourcePlaceholder}
+                            className={inputCls}
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const picked = await pickDirectory(t.sourceFoldersLabel);
+                              if (picked) {
+                                const next = [...job.sources];
+                                next[idx] = picked;
+                                updateSources(next);
+                              }
+                            }}
+                            className={secondaryBtnCls}
+                          >
+                            <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                            {t.browse}
+                          </button>
+                          {job.sources.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSources(job.sources.filter((_, i) => i !== idx))
+                              }
+                              className="h-10 w-10 shrink-0 rounded-xl border border-slate-200 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {hasValidSources && (
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setStep1Pane("target")}
+                          className="text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                        >
+                          {isDe ? "Weiter zum Zielspeicher →" : "Configure destination target →"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Active Pane: TARGET */}
+                {step1Pane === "target" && (
+                  <div className="space-y-4 pt-1">
                     <TargetFields
-                      target={job.replication_target}
-                      onChange={(next) => {
-                        setRepTestResult(null);
-                        setJob({ ...job, replication_target: next });
-                      }}
+                      target={job.target}
+                      onChange={updateTarget}
                       t={t}
                       reducedMotion={reducedMotion}
                       inputCls={inputCls}
-                      layoutId="wizard-replication-target"
-                      showUsbOptions={false}
+                      secondaryBtnCls={secondaryBtnCls}
+                      layoutId="wizard-primary-target"
                     />
-                    <div className="flex items-center gap-3">
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
                       <button
                         type="button"
-                        onClick={handleTestReplication}
-                        disabled={repTesting}
-                        className="rounded-lg border border-[var(--haven-border)] bg-[var(--haven-surface-elevated)] px-3.5 py-1.5 text-xs font-medium hover:bg-white/10 cursor-pointer"
+                        onClick={handleTest}
+                        disabled={testing}
+                        className={secondaryBtnCls}
                       >
-                        {repTesting ? t.testingConnection : t.testReplication}
+                        {testing ? t.testingConnection : t.testConnection}
                       </button>
-                      {repTestResult && (
+                      {testResult && (
                         <span
-                          className={`inline-flex items-center gap-1.5 text-xs ${
-                            repTestResult.ok ? "text-[var(--haven-accent)]" : "text-rose-400"
+                          className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                            testResult.ok
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-rose-600 dark:text-rose-400"
                           }`}
                         >
-                          {repTestResult.ok && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
-                          {repTestResult.msg}
+                          {testResult.ok && (
+                            <CheckmarkDraw
+                              className="h-4 w-4 shrink-0"
+                              reducedMotion={reducedMotion}
+                            />
+                          )}
+                          {testResult.msg}
                         </span>
+                      )}
+                    </div>
+
+                    {/* Optional 3-2-1 Secondary Offsite Replication */}
+                    <div className="rounded-xl border border-slate-200/90 dark:border-white/10 bg-white dark:bg-slate-900/60 p-3.5 space-y-3">
+                      <ToggleSquash
+                        checked={Boolean(job.replication_target)}
+                        onChange={(enabled) => {
+                          setRepTestResult(null);
+                          setJob({
+                            ...job,
+                            replication_target: enabled ? defaultTargetOf("s3") : null,
+                          });
+                        }}
+                        label={t.replicationTitle}
+                        description={t.replicationDesc}
+                        reducedMotion={reducedMotion}
+                      />
+                      {job.replication_target && (
+                        <div className="pt-3 border-t border-slate-200/80 dark:border-white/8 space-y-3">
+                          <TargetFields
+                            target={job.replication_target}
+                            onChange={(next) => {
+                              setRepTestResult(null);
+                              setJob({ ...job, replication_target: next });
+                            }}
+                            t={t}
+                            reducedMotion={reducedMotion}
+                            inputCls={inputCls}
+                            secondaryBtnCls={secondaryBtnCls}
+                            layoutId="wizard-replication-target"
+                            showUsbOptions={false}
+                          />
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={handleTestReplication}
+                              disabled={repTesting}
+                              className={secondaryBtnCls}
+                            >
+                              {repTesting ? t.testingConnection : t.testReplication}
+                            </button>
+                            {repTestResult && (
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                                  repTestResult.ok
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-rose-600 dark:text-rose-400"
+                                }`}
+                              >
+                                {repTestResult.ok && (
+                                  <CheckmarkDraw
+                                    className="h-4 w-4 shrink-0"
+                                    reducedMotion={reducedMotion}
+                                  />
+                                )}
+                                {repTestResult.msg}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -852,11 +946,11 @@ export function JobEditorModal({
           {step === 2 && (
             <>
               <div className="space-y-2.5">
-                <p className="text-xs font-semibold text-[var(--haven-text)] flex items-center gap-1.5">
-                  <Shield className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  <Shield className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                   {t.backupModeLabel}
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {modeCards.map((m) => {
                     const selected = job.backup_mode === m.id;
                     return (
@@ -864,23 +958,27 @@ export function JobEditorModal({
                         key={m.id}
                         type="button"
                         onClick={() => setJob({ ...job, backup_mode: m.id })}
-                        className={`rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
+                        className={`rounded-2xl border p-3.5 text-left transition-colors cursor-pointer ${
                           selected
-                            ? "border-[var(--haven-accent-border)] bg-[var(--haven-accent-soft)]"
-                            : "border-[var(--haven-border)] bg-[var(--haven-bg)]/50 hover:bg-white/5"
+                            ? "border-sky-500 bg-sky-50/70 dark:bg-sky-950/35 ring-2 ring-sky-500/15"
+                            : "border-slate-200/90 dark:border-white/10 bg-slate-50/60 dark:bg-slate-900/45 hover:border-slate-300 dark:hover:border-white/20"
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span
                             className={`text-sm font-semibold ${
-                              selected ? "text-[var(--haven-accent)]" : "text-[var(--haven-text)]"
+                              selected
+                                ? "text-sky-700 dark:text-sky-400"
+                                : "text-slate-900 dark:text-slate-100"
                             }`}
                           >
                             {m.title}
                           </span>
-                          {selected && <Check className="h-4 w-4 text-[var(--haven-accent)] shrink-0" />}
+                          {selected && (
+                            <Check className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                          )}
                         </div>
-                        <p className="text-xs text-[var(--haven-muted)] mt-1 leading-relaxed">
+                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                           {m.desc}
                         </p>
                       </button>
@@ -889,7 +987,7 @@ export function JobEditorModal({
                 </div>
                 {(job.backup_mode === "incremental" || job.backup_mode === "differential") && (
                   <div className="max-w-xs pt-1">
-                    <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.fullEveryLabel}
                     </label>
                     <input
@@ -908,8 +1006,10 @@ export function JobEditorModal({
                 )}
               </div>
 
-              <div className="border-t border-[var(--haven-border)] pt-4 space-y-3.5">
-                <p className="text-xs font-semibold text-[var(--haven-text)]">{t.tabSchedule}</p>
+              <div className={`${sectionCardCls} space-y-3.5`}>
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  {t.tabSchedule}
+                </p>
                 <TabPillGlide
                   layoutId="wizard-schedule-mode"
                   size="sm"
@@ -928,7 +1028,7 @@ export function JobEditorModal({
 
                 {job.schedule.mode === "interval" && (
                   <div className="max-w-xs">
-                    <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.everyMinutes}
                     </label>
                     <input
@@ -952,7 +1052,7 @@ export function JobEditorModal({
                 {(job.schedule.mode === "daily" || job.schedule.mode === "weekly") && (
                   <div className="grid grid-cols-2 gap-3 max-w-sm">
                     <div>
-                      <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                         {t.hourLabel}
                       </label>
                       <input
@@ -970,7 +1070,7 @@ export function JobEditorModal({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                         {t.minuteLabel}
                       </label>
                       <input
@@ -981,7 +1081,10 @@ export function JobEditorModal({
                         onChange={(e) =>
                           setJob({
                             ...job,
-                            schedule: { ...job.schedule, minute: Number(e.target.value) } as Schedule,
+                            schedule: {
+                              ...job.schedule,
+                              minute: Number(e.target.value),
+                            } as Schedule,
                           })
                         }
                         className={inputCls}
@@ -992,7 +1095,7 @@ export function JobEditorModal({
 
                 {job.schedule.mode === "cron" && (
                   <div>
-                    <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.cronLabel}
                     </label>
                     <input
@@ -1005,7 +1108,7 @@ export function JobEditorModal({
                   </div>
                 )}
 
-                <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/40 p-3.5 space-y-3">
+                <div className="pt-2 border-t border-slate-200/80 dark:border-white/8 space-y-3">
                   <ToggleSquash
                     checked={job.catch_up_missed}
                     onChange={(v) => setJob({ ...job, catch_up_missed: v })}
@@ -1013,20 +1116,20 @@ export function JobEditorModal({
                     description={t.catchUpMissedDesc}
                     reducedMotion={reducedMotion}
                   />
-                  <div className="border-t border-[var(--haven-border)] pt-3">
-                    <ToggleSquash
-                      checked={job.enabled}
-                      onChange={(v) => setJob({ ...job, enabled: v })}
-                      label={t.jobEnabledLabel}
-                      description={t.jobEnabledDesc}
-                      reducedMotion={reducedMotion}
-                    />
-                  </div>
+                  <ToggleSquash
+                    checked={job.enabled}
+                    onChange={(v) => setJob({ ...job, enabled: v })}
+                    label={t.jobEnabledLabel}
+                    description={t.jobEnabledDesc}
+                    reducedMotion={reducedMotion}
+                  />
                 </div>
               </div>
 
-              <div className="border-t border-[var(--haven-border)] pt-4 space-y-3">
-                <p className="text-xs font-semibold text-[var(--haven-text)]">{t.retentionTitle}</p>
+              <div className={`${sectionCardCls} space-y-3.5`}>
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  {t.retentionTitle}
+                </p>
                 <div className="grid grid-cols-5 gap-2.5">
                   {(
                     [
@@ -1038,7 +1141,7 @@ export function JobEditorModal({
                     ] as const
                   ).map(([field, label]) => (
                     <div key={field}>
-                      <label className="block text-[11px] font-medium text-[var(--haven-muted)] mb-1">
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                         {label}
                       </label>
                       <input
@@ -1060,7 +1163,7 @@ export function JobEditorModal({
                   ))}
                 </div>
 
-                <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/40 p-3.5 space-y-3">
+                <div className="pt-2 border-t border-slate-200/80 dark:border-white/8 space-y-3">
                   <ToggleSquash
                     checked={job.auto_prune_after_backup}
                     onChange={(v) => setJob({ ...job, auto_prune_after_backup: v })}
@@ -1068,8 +1171,8 @@ export function JobEditorModal({
                     description={t.autoPruneDesc}
                     reducedMotion={reducedMotion}
                   />
-                  <div className="border-t border-[var(--haven-border)] pt-3 max-w-xs">
-                    <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                  <div className="max-w-xs">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.verifySampleLabel}
                     </label>
                     <input
@@ -1097,10 +1200,9 @@ export function JobEditorModal({
           {/* STEP 3: Encryption, Filters, Performance & Power */}
           {step === 3 && (
             <>
-              {/* Encryption Card */}
-              <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/40 p-4 space-y-3.5">
-                <p className="text-xs font-semibold text-[var(--haven-text)] flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+              <div className={`${sectionCardCls} space-y-3.5`}>
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  <Lock className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                   {t.tabSecurity}
                 </p>
                 <ToggleSquash
@@ -1111,9 +1213,9 @@ export function JobEditorModal({
                   reducedMotion={reducedMotion}
                 />
                 {job.encryption_enabled && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--haven-border)]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/80 dark:border-white/8">
                     <div>
-                      <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                         {t.cipherLabel}
                       </label>
                       <select
@@ -1126,7 +1228,7 @@ export function JobEditorModal({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                         {t.passphraseLabel}
                       </label>
                       <input
@@ -1141,12 +1243,11 @@ export function JobEditorModal({
                 )}
               </div>
 
-              {/* Filters Card */}
-              <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/40 p-4 space-y-3">
-                <p className="text-xs font-semibold text-[var(--haven-text)]">
+              <div className={`${sectionCardCls} space-y-3.5`}>
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                   {t.filterPresetsTitle}
                 </p>
-                <div className="divide-y divide-[var(--haven-border)] rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)]/50">
+                <div className="divide-y divide-slate-200/80 dark:divide-white/8 rounded-xl border border-slate-200/90 dark:border-white/10 bg-white dark:bg-slate-900/60">
                   {presetOptions.map((preset) => {
                     const active = job.filter_presets.includes(preset.id);
                     return (
@@ -1168,7 +1269,7 @@ export function JobEditorModal({
                   })}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                     {t.excludePatternsLabel}
                   </label>
                   <textarea
@@ -1184,21 +1285,20 @@ export function JobEditorModal({
                       })
                     }
                     placeholder={"*.tmp\n**/Cache/**"}
-                    className={`${inputCls} font-mono text-xs`}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900/80 px-3.5 py-2.5 font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
                   />
                 </div>
               </div>
 
-              {/* Performance & Power Card */}
-              <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/40 p-4 space-y-4">
-                <p className="text-xs font-semibold text-[var(--haven-text)] flex items-center gap-1.5">
-                  <Sliders className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
+              <div className={`${sectionCardCls} space-y-4`}>
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  <Sliders className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                   {t.tabPerformance}
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.bandwidthLabel}
                     </label>
                     <input
@@ -1218,7 +1318,7 @@ export function JobEditorModal({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.compressionLabel}
                     </label>
                     <input
@@ -1242,7 +1342,7 @@ export function JobEditorModal({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.threadsLabel}
                     </label>
                     <input
@@ -1264,8 +1364,7 @@ export function JobEditorModal({
                   </div>
                 </div>
 
-                {/* Time-window bandwidth */}
-                <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)]/50 p-3.5 space-y-3">
+                <div className="rounded-xl border border-slate-200/90 dark:border-white/10 bg-white dark:bg-slate-900/60 p-3.5 space-y-3">
                   <ToggleSquash
                     checked={job.performance.bandwidth_window_enabled}
                     onChange={(v) =>
@@ -1279,9 +1378,9 @@ export function JobEditorModal({
                     reducedMotion={reducedMotion}
                   />
                   {job.performance.bandwidth_window_enabled && (
-                    <div className="grid grid-cols-3 gap-3 pt-2 border-t border-[var(--haven-border)]">
+                    <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-200/80 dark:border-white/8">
                       <div>
-                        <label className="block text-[11px] font-medium text-[var(--haven-muted)] mb-1">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                           {t.bwWindowStart}
                         </label>
                         <input
@@ -1305,7 +1404,7 @@ export function JobEditorModal({
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-medium text-[var(--haven-muted)] mb-1">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                           {t.bwWindowEnd}
                         </label>
                         <input
@@ -1329,7 +1428,7 @@ export function JobEditorModal({
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-medium text-[var(--haven-muted)] mb-1">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                           {t.bwWindowLimit}
                         </label>
                         <input
@@ -1355,8 +1454,7 @@ export function JobEditorModal({
                   )}
                 </div>
 
-                {/* Stacked full-width power & engine toggles */}
-                <div className="divide-y divide-[var(--haven-border)] rounded-xl border border-[var(--haven-border)] bg-[var(--haven-surface)]/50">
+                <div className="divide-y divide-slate-200/80 dark:divide-white/8 rounded-xl border border-slate-200/90 dark:border-white/10 bg-white dark:bg-slate-900/60">
                   <div className="px-3.5 py-2.5">
                     <ToggleSquash
                       checked={job.performance.adaptive_compression}
@@ -1427,7 +1525,7 @@ export function JobEditorModal({
                 </div>
 
                 <div className="max-w-xs">
-                  <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                     {t.postActionLabel}
                   </label>
                   <select
@@ -1449,9 +1547,9 @@ export function JobEditorModal({
                   </select>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--haven-border)]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/80 dark:border-white/8">
                   <div>
-                    <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.preHookLabel}
                     </label>
                     <input
@@ -1463,7 +1561,7 @@ export function JobEditorModal({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[var(--haven-muted)] mb-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.postHookLabel}
                     </label>
                     <input
@@ -1480,23 +1578,15 @@ export function JobEditorModal({
           )}
         </div>
 
-        {/* Fixed Footer */}
-        <div className="shrink-0 flex items-center justify-between gap-3 border-t border-[var(--haven-border)] bg-[var(--haven-bg)]/45 px-6 py-4">
+        {/* Fixed Crisp Footer */}
+        <div className="shrink-0 flex items-center justify-between gap-3 border-t border-slate-200/80 dark:border-white/8 px-6 py-4">
           {step > 1 ? (
-            <button
-              type="button"
-              onClick={goBack}
-              className="glass-surface inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
-            >
+            <button type="button" onClick={goBack} className={secondaryBtnCls}>
               <ChevronLeft className="h-4 w-4" />
               {t.wizardBack}
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={onClose}
-              className="glass-surface h-10 rounded-xl px-4 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer"
-            >
+            <button type="button" onClick={onClose} className={secondaryBtnCls}>
               {t.cancel}
             </button>
           )}

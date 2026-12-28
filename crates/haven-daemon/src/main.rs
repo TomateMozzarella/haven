@@ -316,9 +316,19 @@ impl DaemonState {
         let memory_bytes = sys.process(pid).map(|p| p.memory()).unwrap_or(0);
         let settings = self.db.get_settings().unwrap_or_default();
 
+        let data_root = haven_core::default_data_dir();
+        let mode = if haven_core::is_portable_mode() {
+            "Portable".to_string()
+        } else {
+            "Installed (AppData)".to_string()
+        };
+
         DaemonStatusInfo {
             version: APP_VERSION.to_string(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            mode,
+            data_dir: data_root.join("haven.db").to_string_lossy().to_string(),
+            logs_dir: data_root.to_string_lossy().to_string(),
             uptime_seconds: self.started_at.elapsed().as_secs(),
             memory_bytes,
             active_jobs,

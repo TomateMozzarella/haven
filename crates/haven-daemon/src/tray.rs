@@ -202,7 +202,7 @@ fn run_windows_tray(
     shutdown: Arc<Notify>,
 ) -> anyhow::Result<()> {
     use tray_icon::{
-        menu::MenuEvent, MouseButton, TrayIconBuilder, TrayIconEvent,
+        menu::MenuEvent, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     };
 
     let (mut last_gen, mut last_state, mut last_jobs) = bridge.snapshot();
@@ -211,6 +211,7 @@ fn run_windows_tray(
 
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_tooltip(state_tooltip(&last_state))
         .with_icon(load_win_icon(state_icon_bytes(&last_state))?)
         .build()?;
@@ -243,12 +244,21 @@ fn run_windows_tray(
             last_gen = cur_gen;
         }
 
-        if let Ok(TrayIconEvent::DoubleClick {
-            button: MouseButton::Left,
-            ..
-        }) = tray_rx.try_recv()
-        {
-            launch_ui();
+        if let Ok(evt) = tray_rx.try_recv() {
+            match evt {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+                | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    launch_ui();
+                }
+                _ => {}
+            }
         }
         if let Ok(event) = menu_rx.try_recv() {
             if event.id == item_open.id() {

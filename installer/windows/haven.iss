@@ -3,7 +3,7 @@
 
 #define MyAppName "Haven"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.3"
+  #define MyAppVersion "0.3.4"
 #endif
 #define MyAppPublisher "TomateMozzarella"
 #define MyAppURL "https://github.com/TomateMozzarella/haven"

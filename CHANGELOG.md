@@ -5,6 +5,23 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.4] - 2026-12-28
+
+### Added
+- **Card-Stack `ToastStack` with Measured Hover Fan-Out**: Up to 4 stacked toasts bottom-right (5200 ms auto-dismiss, newest in front) that measure real card `offsetHeight` via `useLayoutEffect` and fan out on hover with an exact `8px` gap, vertically centered `items-center` layout, calm Slate/Sky/Rose palette, and inner `.animate-toast-in` animation.
+- **Circular View Transition Theme Wipe**: Clicking any theme switch expands the new theme radially from the clicked button (`580ms`, `cubic-bezier(0.25, 0.8, 0.25, 1)`) via `document.startViewTransition`, with automatic fallback for reduced motion.
+- **Runtime & Storage + `Open Logs Folder`**: Settings → Diagnostics now shows the runtime mode (`Installed (AppData)` / `Portable`), exact storage path, and a native **Open Logs Folder** button.
+- **Synvero-Style Help & About Modal**: Redesigned with a crisp high-contrast surface, 2×2 Quick Links cards (*Project*, *Changelog*, *Updates*, *Documentation*), and an expandable Haven Quick Guide.
+- **Clickable Sidebar Daemon Status**: Clicking the bottom-left Daemon badge navigates directly to Settings.
+
+### Changed
+- **High-Contrast Create New Backup Dialog**: Replaced the muddy semi-transparent modal surface with a crisp solid `bg-white` / `dark:bg-[#161e2b]` surface, compact pill stepper, Job Name at top, and a clean 2-card **`1. SOURCE` | `2. TARGET`** switcher.
+- **Non-Jumping Uniform View Headers**: Every main view now uses an identical `min-h-10` header row with `text-2xl font-semibold tracking-tight` so headings never shift vertically when switching tabs.
+
+### Fixed
+- **Tray Icon Left-Click Opens UI**: Disabled `menu_on_left_click` on Windows and wired single left-click (as well as double-click) on the system tray icon to launch Haven UI immediately.
+- **Automatic Update Banner Sync & Separate Button States**: Syncs `update_info` during periodic daemon status polling so the top **Update now** banner appears automatically without manually clicking *Check for updates*, and separates `checkBtnState` from `installBtnState` so the banner button never flashes green before downloading.
+
 ## [0.3.3] - 2026-12-27
 
 ### Added

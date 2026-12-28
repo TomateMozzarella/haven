@@ -3,6 +3,7 @@ import {
   Bell,
   Download,
   FileDown,
+  FolderOpen,
   RefreshCw,
   Shield,
   Sliders,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import type { AppSettings, DaemonStatusInfo, LogEntry } from "../types";
 import type { Dict, Lang } from "../lib/i18n";
+import { havenApi } from "../lib/ipc";
 import { formatBytes, formatDateTime, formatUptime } from "../lib/format";
 import {
   ButtonToProgress,
@@ -29,12 +31,13 @@ export function SettingsView({
   daemonStatus,
   logs,
   reducedMotion,
-  updateBtnState,
+  checkBtnState,
   exportPassphrase,
   exportIncludeJobs,
   exportIncludeSettings,
   exportIncludeSecrets,
   onUpdateSetting,
+  onChangeTheme,
   onOpenOnboarding,
   onCheckUpdates,
   onTestNotif,
@@ -53,12 +56,13 @@ export function SettingsView({
   daemonStatus: DaemonStatusInfo | null;
   logs: LogEntry[];
   reducedMotion: boolean;
-  updateBtnState: ProgressButtonState;
+  checkBtnState: ProgressButtonState;
   exportPassphrase: string;
   exportIncludeJobs: boolean;
   exportIncludeSettings: boolean;
   exportIncludeSecrets: boolean;
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => Promise<void>;
+  onChangeTheme: (mode: AppSettings["theme"], e?: React.MouseEvent<HTMLElement>) => void;
   onOpenOnboarding: () => void;
   onCheckUpdates: () => Promise<void>;
   onTestNotif: (channel: "desktop" | "webhook" | "ntfy" | "gotify" | "smtp") => Promise<void>;
@@ -74,6 +78,8 @@ export function SettingsView({
   const [category, setCategory] = useState<SettingsCategory>("general");
   const [notifTab, setNotifTab] = useState<NotifChannelTab>("ntfy");
 
+  const isDe = lang === "de";
+
   const inputCls =
     "glass-surface h-10 w-full rounded-xl px-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20 transition";
 
@@ -84,15 +90,15 @@ export function SettingsView({
     "inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 px-4 text-sm font-medium text-white shadow-xs transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer";
 
   return (
-    <div className="space-y-6">
-      {/* Synvero-style Header Row: Title on Left + Large TabPillGlide on Right (same row, no subtitle) */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+    <div className="space-y-5">
+      {/* Uniform Non-Jumping Header Row (min-h-10, text-2xl) */}
+      <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
           {t.navSettings}
         </h1>
         <TabPillGlide
           layoutId="settings-category-tabs"
-          size="lg"
+          size="md"
           activeId={category}
           onChange={setCategory}
           reducedMotion={reducedMotion}
@@ -152,7 +158,7 @@ export function SettingsView({
                   layoutId="settings-theme-pill"
                   size="md"
                   activeId={settings.theme}
-                  onChange={(mode) => void onUpdateSetting("theme", mode)}
+                  onChange={(mode, e) => onChangeTheme(mode, e)}
                   reducedMotion={reducedMotion}
                   items={[
                     { id: "system", label: t.themeSystem },
@@ -229,7 +235,7 @@ export function SettingsView({
                 {t.updatesSectionTitle}
               </h2>
               <ButtonToProgress
-                state={updateBtnState}
+                state={checkBtnState}
                 idleLabel={t.checkUpdates}
                 runningLabel={t.checkingGithub}
                 doneLabel={t.checked}
@@ -586,34 +592,52 @@ export function SettingsView({
         </section>
       )}
 
-      {/* CATEGORY 4: DIAGNOSTICS (Runtime + Live Daemon Logs like Synvero!) */}
+      {/* CATEGORY 4: DIAGNOSTICS (Runtime & Storage + Open Logs Folder + Live Daemon Logs like Synvero!) */}
       {category === "diagnostics" && (
         <div className="space-y-4">
           <section className="glass-card rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {t.daemonStatusTitle}
+                  {isDe ? "Laufzeit & Speicher" : "Runtime & Storage"}
                 </h2>
-                <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-                  {t.diagnosticsDesc}
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                  {isDe ? "Modus" : "Mode"}:{" "}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {daemonStatus?.mode || "Installed (AppData)"}
+                  </strong>
                 </p>
+                {daemonStatus?.data_dir && (
+                  <p className="truncate font-mono text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {daemonStatus.data_dir}
+                  </p>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => void onExportDiagnostics()}
-                className={secondaryBtnCls}
-              >
-                <FileDown className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                {t.exportDiagnostics}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void havenApi.openFolder(daemonStatus?.logs_dir ?? "")}
+                  className={secondaryBtnCls}
+                >
+                  <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                  {isDe ? "Log-Ordner öffnen" : "Open Logs Folder"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onExportDiagnostics()}
+                  className={secondaryBtnCls}
+                >
+                  <FileDown className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                  {t.exportDiagnostics}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[var(--haven-border)]">
               <div className="glass-surface rounded-xl p-3.5">
                 <div className="text-xs text-slate-500 dark:text-slate-400">{t.installedVersion}</div>
                 <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  v{daemonStatus?.version ?? "0.3.3"}
+                  v{daemonStatus?.version ?? "0.3.4"}
                 </div>
               </div>
               <div className="glass-surface rounded-xl p-3.5">

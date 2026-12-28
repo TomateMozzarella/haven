@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "motion/react";
-import { AlertCircle, AlertTriangle, Loader2, Search, X } from "lucide-react";
+import { AlertCircle, Info, Loader2, Search, X } from "lucide-react";
 
 export const EASE_CALM: [number, number, number, number] = [0.22, 1, 0.36, 1];
 const SPRING_SNAPPY = { type: "spring" as const, stiffness: 520, damping: 32, mass: 0.7 };
@@ -214,7 +214,7 @@ export function TabPillGlide<T extends string>({
 }: {
   items: { id: T; label: string; icon?: React.ReactNode; badge?: number }[];
   activeId: T;
-  onChange: (id: T) => void;
+  onChange: (id: T, e?: React.MouseEvent<HTMLButtonElement>) => void;
   layoutId?: string;
   size?: "sm" | "md" | "lg";
   fullWidth?: boolean;
@@ -239,7 +239,7 @@ export function TabPillGlide<T extends string>({
             role="tab"
             type="button"
             aria-selected={active}
-            onClick={() => onChange(item.id)}
+            onClick={(e) => onChange(item.id, e)}
             className={`relative inline-flex h-full ${
               fullWidth ? "flex-1 justify-center" : ""
             } items-center gap-1.5 rounded-lg ${btnCls} font-medium transition-colors cursor-pointer ${
@@ -399,10 +399,10 @@ export function NumberOdometer({
   );
 }
 
-/* 9. TOAST STACK — stacked calm frosted glass notifications */
+/* 9. TOAST STACK — stacked card deck bottom-right with measured hover fan-out (exact 8px gap) */
 export interface ToastItem {
   id: string;
-  kind: "ok" | "warn" | "err";
+  kind: "ok" | "info" | "warn" | "err";
   text: string;
 }
 
@@ -416,45 +416,123 @@ export function ToastStack({
   reducedMotion?: boolean;
 }) {
   const reduced = useReducedMotionPref(reducedMotion);
+  const [hovered, setHovered] = useState(false);
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const [heights, setHeights] = useState<Record<string, number>>({});
+
+  // Newest toast is always first (depth = 0)
+  const ordered = [...toasts].reverse().slice(0, 4);
+
+  useLayoutEffect(() => {
+    const next: Record<string, number> = {};
+    let changed = false;
+    for (const item of ordered) {
+      const el = cardRefs.current.get(item.id);
+      if (el) {
+        const h = el.offsetHeight;
+        next[item.id] = h;
+        if (heights[item.id] !== h) changed = true;
+      }
+    }
+    if (changed || Object.keys(heights).length !== ordered.length) {
+      setHeights(next);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toasts]);
+
+  if (ordered.length === 0) return null;
+
+  const GAP = 8;
+  const expandedOffsets: number[] = [];
+  let acc = 0;
+  for (let i = 0; i < ordered.length; i++) {
+    expandedOffsets.push(acc);
+    acc += (heights[ordered[i].id] ?? 48) + GAP;
+  }
+  const frontHeight = heights[ordered[0].id] ?? 48;
+  const collapsedHeight = frontHeight + Math.min(ordered.length - 1, 2) * 12;
+  const expandedHeight = Math.max(frontHeight, acc - GAP);
+  const containerHeight = hovered ? expandedHeight : collapsedHeight;
+
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2 max-w-sm"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className="fixed right-5 bottom-5 z-50 w-84 max-w-[calc(100vw-2.5rem)]"
     >
-      <AnimatePresence initial={false}>
-        {toasts.map((toast) => (
-          <motion.div
-            key={toast.id}
-            layout={!reduced}
-            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 14, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={reduced ? { opacity: 0 } : { opacity: 0, x: 24, scale: 0.96 }}
-            transition={{ duration: 0.22, ease: EASE_CALM }}
-            className={`glass-card pointer-events-auto flex items-center gap-2.5 rounded-xl px-4 py-2.5 text-sm shadow-lg ${
-              toast.kind === "err"
-                ? "border-rose-600/35 text-rose-600 dark:text-rose-400"
-                : toast.kind === "warn"
-                  ? "border-amber-600/35 text-amber-600 dark:text-amber-400"
-                  : "border-emerald-600/30 text-emerald-700 dark:text-emerald-400"
-            }`}
-          >
-            {toast.kind === "ok" && (
-              <CheckmarkDraw className="h-4 w-4 shrink-0" reducedMotion={reducedMotion} />
-            )}
-            {toast.kind === "warn" && <AlertTriangle className="h-4 w-4 shrink-0" />}
-            {toast.kind === "err" && <AlertCircle className="h-4 w-4 shrink-0" />}
-            <span className="text-slate-900 dark:text-slate-100 leading-snug">{toast.text}</span>
-            <button
-              type="button"
-              onClick={() => onDismiss(toast.id)}
-              aria-label="Dismiss"
-              className="ml-1 rounded-md p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+      <div
+        className={`relative w-full ${
+          reduced ? "" : "transition-[height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+        }`}
+        style={{ height: containerHeight }}
+      >
+        {ordered.map((toast, depth) => {
+          const collapsedY = -depth * 12;
+          const collapsedScale = Math.max(0.88, 1 - depth * 0.045);
+          const collapsedOpacity =
+            depth === 0 ? 1 : depth === 1 ? 0.9 : depth === 2 ? 0.72 : 0;
+
+          const y = hovered ? -expandedOffsets[depth] : collapsedY;
+          const scale = hovered ? 1 : collapsedScale;
+          const opacity = hovered ? 1 : collapsedOpacity;
+
+          const toneCls =
+            toast.kind === "err"
+              ? "border-rose-300/80 bg-rose-50/96 text-rose-900 dark:border-rose-500/40 dark:bg-rose-950/95 dark:text-rose-100"
+              : toast.kind === "info" || toast.kind === "warn"
+                ? "border-sky-300/70 bg-slate-50/96 text-slate-800 dark:border-sky-500/35 dark:bg-slate-900/96 dark:text-slate-100"
+                : "border-slate-300/80 bg-slate-50/96 text-slate-800 dark:border-slate-700/85 dark:bg-slate-900/96 dark:text-slate-100";
+
+          return (
+            <div
+              key={toast.id}
+              ref={(el) => {
+                if (el) cardRefs.current.set(toast.id, el);
+                else cardRefs.current.delete(toast.id);
+              }}
+              className={`absolute right-0 bottom-0 left-0 ${
+                reduced
+                  ? ""
+                  : "transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              }`}
+              style={{
+                zIndex: 40 - depth * 10,
+                transformOrigin: "bottom center",
+                transform: `translateY(${y}px) scale(${scale})`,
+                opacity,
+                pointerEvents: opacity === 0 ? "none" : "auto",
+              }}
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </motion.div>
-        ))}
-      </AnimatePresence>
+              <div
+                className={`animate-toast-in flex w-full items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-[13px] font-medium backdrop-blur-xl shadow-[0_8px_24px_rgba(15,23,42,0.12)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.45)] ${toneCls}`}
+              >
+                {toast.kind === "ok" && (
+                  <CheckmarkDraw
+                    className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                    reducedMotion={reducedMotion}
+                  />
+                )}
+                {(toast.kind === "info" || toast.kind === "warn") && (
+                  <Info className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                )}
+                {toast.kind === "err" && (
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                )}
+                <span className="flex-1 leading-snug">{toast.text}</span>
+                <button
+                  type="button"
+                  onClick={() => onDismiss(toast.id)}
+                  aria-label="Dismiss"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 dark:hover:bg-white/10 hover:text-slate-800 dark:hover:text-slate-100 transition-colors cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

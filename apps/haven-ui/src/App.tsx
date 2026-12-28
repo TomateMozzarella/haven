@@ -118,10 +118,10 @@ export function App() {
   const [exportIncludeJobs, setExportIncludeJobs] = useState(true);
   const [exportIncludeSettings, setExportIncludeSettings] = useState(true);
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
-  const [updateBtnState, setUpdateBtnState] = useState<ProgressButtonState>("idle");
+  const [checkBtnState, setCheckBtnState] = useState<ProgressButtonState>("idle");
+  const [installBtnState, setInstallBtnState] = useState<ProgressButtonState>("idle");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const windowShownRef = useRef(false);
-  const prevDarkRef = useRef<boolean | null>(null);
 
   const lang: Lang = settings?.language === "en" ? "en" : "de";
   const t = useMemo(() => getDict(lang), [lang]);
@@ -131,12 +131,12 @@ export function App() {
     setToasts((cur) => cur.filter((item) => item.id !== id));
   }, []);
 
-  const notify = useCallback((text: string, kind: "ok" | "warn" | "err" = "ok") => {
+  const notify = useCallback((text: string, kind: "ok" | "info" | "warn" | "err" = "ok") => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setToasts((cur) => [...cur.slice(-3), { id, kind, text }]);
     setTimeout(() => {
       setToasts((cur) => cur.filter((item) => item.id !== id));
-    }, 4200);
+    }, 5200);
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -167,35 +167,27 @@ export function App() {
   useEffect(() => {
     refreshAll();
     const timer = setInterval(() => {
-      havenApi.status().then(setDaemonStatus).catch(() => {});
+      havenApi
+        .status()
+        .then((st) => {
+          setDaemonStatus(st);
+          if (st.update_info) setUpdateInfo(st.update_info);
+        })
+        .catch(() => {});
     }, 8000);
     return () => clearInterval(timer);
   }, [refreshAll]);
 
-  // Apply Light/Dark theme + Windows 11 DWM Caption Color + Anti-Flash window.show() + Dark Mode Wipe
+  // Apply Light/Dark theme + Windows 11 DWM Caption Color + Anti-Flash window.show()
   useEffect(() => {
     const root = document.documentElement;
     root.lang = lang;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
 
-    const applyTheme = async (animateWipe: boolean) => {
+    const applyTheme = async () => {
       const mode = settings?.theme ?? "system";
       const isDark = mode === "dark" || (mode === "system" && mq.matches);
-      const changed = prevDarkRef.current !== null && prevDarkRef.current !== isDark;
-      prevDarkRef.current = isDark;
-
-      const commitDom = () => {
-        root.classList.toggle("dark", isDark);
-      };
-
-      const docWithVt = document as Document & {
-        startViewTransition?: (cb: () => void) => unknown;
-      };
-      if (animateWipe && changed && !reducedMotion && docWithVt.startViewTransition) {
-        docWithVt.startViewTransition(commitDom);
-      } else {
-        commitDom();
-      }
+      root.classList.toggle("dark", isDark);
 
       try {
         await havenApi.setWindowTheme(isDark);
@@ -211,13 +203,13 @@ export function App() {
       }
     };
 
-    void applyTheme(true);
+    void applyTheme();
     const onSystemChange = () => {
-      void applyTheme(true);
+      void applyTheme();
     };
     mq.addEventListener("change", onSystemChange);
     return () => mq.removeEventListener("change", onSystemChange);
-  }, [settings, lang, reducedMotion]);
+  }, [settings, lang]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -369,32 +361,32 @@ export function App() {
   };
 
   const handleCheckUpdates = async () => {
-    setUpdateBtnState("running");
+    setCheckBtnState("running");
     try {
       const info = await havenApi.checkUpdates();
       setUpdateInfo(info);
-      setUpdateBtnState("done");
+      setCheckBtnState("done");
       notify(
         info.update_available ? `v${info.latest_version}` : `Haven v${info.current_version} — up to date`
       );
-      setTimeout(() => setUpdateBtnState("idle"), 2400);
+      setTimeout(() => setCheckBtnState("idle"), 2400);
     } catch (e) {
-      setUpdateBtnState("idle");
+      setCheckBtnState("idle");
       notify(e instanceof Error ? e.message : String(e), "err");
     }
   };
 
   const handleInstallUpdate = async () => {
     try {
-      setUpdateBtnState("running");
+      setInstallBtnState("running");
       const res = await havenApi.installUpdate();
-      setUpdateBtnState(res.started ? "done" : "idle");
+      setInstallBtnState(res.started ? "done" : "idle");
       notify(res.message);
       if (!res.started && updateInfo?.release_url) {
         await havenApi.openExternal(updateInfo.release_url);
       }
     } catch (e) {
-      setUpdateBtnState("idle");
+      setInstallBtnState("idle");
       notify(e instanceof Error ? e.message : String(e), "err");
       if (updateInfo?.release_url) {
         await havenApi.openExternal(updateInfo.release_url);
@@ -489,11 +481,57 @@ export function App() {
   const activeProgressList = Object.values(progressByJob);
   const currentTitle = navItems.find((n) => n.id === nav)?.label ?? "Haven";
 
-  const cycleTheme = () => {
+  const handleChangeTheme = (
+    nextTheme: AppSettings["theme"],
+    e?: React.MouseEvent<HTMLElement>
+  ) => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const sysReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const isNextDark = nextTheme === "dark" || (nextTheme === "system" && mq.matches);
+
+    const applyNextTheme = () => {
+      document.documentElement.classList.toggle("dark", isNextDark);
+      void handleUpdateSetting("theme", nextTheme);
+    };
+
+    const docWithVt = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+    };
+
+    if (!reducedMotion && !sysReduced && docWithVt.startViewTransition && e?.currentTarget) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const endRadius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y)
+      );
+      const transition = docWithVt.startViewTransition(() => applyNextTheme());
+      void transition.ready.then(() => {
+        document.documentElement.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${endRadius}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration: 580,
+            easing: "cubic-bezier(0.25, 0.8, 0.25, 1)",
+            pseudoElement: "::view-transition-new(root)",
+          }
+        );
+      });
+    } else {
+      applyNextTheme();
+    }
+  };
+
+  const cycleTheme = (e: React.MouseEvent<HTMLButtonElement>) => {
     const order: AppSettings["theme"][] = ["system", "light", "dark"];
     const cur = settings?.theme ?? "system";
     const next = order[(order.indexOf(cur) + 1) % order.length];
-    void handleUpdateSetting("theme", next);
+    handleChangeTheme(next, e);
   };
 
   return (
@@ -551,9 +589,14 @@ export function App() {
           </nav>
         </div>
 
-        {/* Bottom Daemon Status & Quick Controls */}
+        {/* Bottom Clickable Daemon Status & Quick Controls */}
         <div className="space-y-2.5 border-t border-[var(--haven-border)] pt-3">
-          <div className="glass-surface flex h-10 items-center justify-between rounded-xl px-3.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setNav("settings")}
+            title={t.navSettings}
+            className="glass-surface flex h-10 w-full items-center justify-between rounded-xl px-3.5 text-xs hover:border-sky-600/40 transition cursor-pointer"
+          >
             <span className="inline-flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
               <span className="h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
               Daemon
@@ -561,14 +604,14 @@ export function App() {
             <span className="text-slate-500 dark:text-slate-400 tabular-nums">
               {daemonStatus ? formatBytes(daemonStatus.memory_bytes) : t.daemonConnected}
             </span>
-          </div>
+          </button>
 
           <div className="flex items-center justify-between gap-1.5">
             <button
               type="button"
               onClick={() => handleUpdateSetting("language", lang === "de" ? "en" : "de")}
               title={t.languageLabel}
-              className="glass-surface flex h-10 flex-1 items-center justify-center rounded-xl text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+              className="glass-surface flex h-10 flex-1 items-center justify-center rounded-xl text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 hover:border-sky-600/40 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer"
             >
               {lang}
             </button>
@@ -576,7 +619,7 @@ export function App() {
               type="button"
               onClick={cycleTheme}
               title={t.themeLabel}
-              className="glass-surface flex h-10 flex-1 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+              className="glass-surface flex h-10 flex-1 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:border-sky-600/40 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer"
             >
               {settings?.theme === "light" ? (
                 <Sun className="h-4 w-4" />
@@ -590,7 +633,7 @@ export function App() {
               type="button"
               onClick={() => setAboutOpen(true)}
               title={t.helpAbout}
-              className="glass-surface flex h-10 flex-1 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+              className="glass-surface flex h-10 flex-1 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:border-sky-600/40 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer"
             >
               <HelpCircle className="h-4 w-4" />
             </button>
@@ -608,7 +651,7 @@ export function App() {
               {updateInfo.current_version}).
             </span>
             <ButtonToProgress
-              state={updateBtnState}
+              state={installBtnState}
               idleLabel={t.updateNow}
               runningLabel={t.updateLoading}
               doneLabel={t.updateDone}
@@ -619,10 +662,10 @@ export function App() {
           </div>
         )}
 
-        <main className="no-scrollbar flex-1 overflow-y-auto px-7 py-6 space-y-6">
+        <main className="no-scrollbar flex-1 overflow-y-auto px-7 py-6 space-y-5">
           {nav !== "settings" && (
-            <div className="flex items-center justify-between gap-3">
-              <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
+              <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
                 {currentTitle}
               </h1>
               {nav === "overview" && (
@@ -1273,12 +1316,13 @@ export function App() {
               daemonStatus={daemonStatus}
               logs={logs}
               reducedMotion={reducedMotion}
-              updateBtnState={updateBtnState}
+              checkBtnState={checkBtnState}
               exportPassphrase={exportPassphrase}
               exportIncludeJobs={exportIncludeJobs}
               exportIncludeSettings={exportIncludeSettings}
               exportIncludeSecrets={exportIncludeSecrets}
               onUpdateSetting={handleUpdateSetting}
+              onChangeTheme={handleChangeTheme}
               onOpenOnboarding={() => setForceOnboarding(true)}
               onCheckUpdates={handleCheckUpdates}
               onTestNotif={handleTestNotif}

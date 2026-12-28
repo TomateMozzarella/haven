@@ -54,6 +54,31 @@ fn show_main_window(window: tauri::WebviewWindow) {
     let _ = window.set_focus();
 }
 
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let target = if path.trim().is_empty() {
+        haven_core::default_data_dir()
+    } else {
+        std::path::PathBuf::from(path)
+    };
+    let _ = std::fs::create_dir_all(&target);
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Forward any IPC request from the React frontend to the standalone `havend` background daemon.
 #[tauri::command]
 async fn daemon_request(request: IpcRequest) -> Result<IpcResponse, String> {
@@ -128,7 +153,8 @@ fn main() {
             daemon_request,
             ensure_daemon,
             set_window_theme,
-            show_main_window
+            show_main_window,
+            open_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running Haven UI");

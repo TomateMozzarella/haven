@@ -225,6 +225,9 @@ export interface UpdateInfo {
 export interface DaemonStatusInfo {
   version: string;
   platform: string;
+  mode?: string;
+  data_dir?: string;
+  logs_dir?: string;
   uptime_seconds: number;
   memory_bytes: number;
   active_jobs: string[];

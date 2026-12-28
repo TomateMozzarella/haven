@@ -158,29 +158,31 @@ dialog::backdrop {
   opacity: 0.72;
 }
 
-/* Calm Dark Mode Wipe (View Transitions API with graceful fallback) */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 300ms;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-::view-transition-new(root) {
-  animation-name: haven-theme-wipe;
-}
-
-@keyframes haven-theme-wipe {
+/* Toast Stack inner entrance animation (never on outer stack transform container) */
+@keyframes toast-in {
   from {
-    clip-path: inset(0 0 100% 0);
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
   }
   to {
-    clip-path: inset(0 0 0 0);
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
+}
+
+.animate-toast-in {
+  animation: toast-in 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Circular View Transition Wipe (disables default crossfade so JS clip-path circle animates cleanly) */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
+  .animate-toast-in {
     animation-duration: 0.01ms !important;
   }
 }
