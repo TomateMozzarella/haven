@@ -5,6 +5,21 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5] - 2026-12-28
+
+### Changed
+- **Synvero-Style 5-Tab Notifications Settings**: Split Settings → Notifications into a clean two-card layout — left card strictly for event toggles (*Notify me on*), right card with a 5-tab `TabPillGlide` (`Desktop | ntfy | Gotify | Webhook | Email`) and a unified Sky-Blue **Send Test** button.
+- **Static Backup Job Cards**: Removed the 3D `VelocityTilt` hover effect from backup job cards so cards stay crisp and stationary when opening the `...` context menu.
+- **Cleaner Empty State on Backups Tab**: Removed the duplicate *New Backup* and *Import Repository* CTA buttons from inside the Backups empty-state card (already available in the top-right header).
+- **Removed Setup Assistant**: Deleted the first-run `OnboardingModal` and its Settings button for a direct, clutter-free workflow.
+- **Remote-Only Connection Test**: Scoped the *Test connection* button in the Job Wizard to remote targets (`SMB`, `SFTP`, `S3`, `WebDAV`) instead of showing it for local folders.
+
+### Fixed
+- **Job Wizard Step 3 (`Security & Options`) Now Opens Reliably**: Assigned distinct React keys (`wizard-btn-next` / `wizard-btn-save`) and explicit `e.preventDefault()` on the **Next** button so clicking *Next* on Step 2 no longer mutates the button into `type="submit"` and closes the dialog prematurely.
+- **Aligned Performance & Power Inputs**: Added `items-end` alignment to the 3-column *Performance & Power* grid so *Default bandwidth limit*, *Zstd compression*, and *Parallel worker threads* align on the exact same baseline.
+- **Automatic UI Relaunch After Silent In-App Update**: Added a native Inno Setup `[Run]` entry triggered by `/LAUNCHUI=1` (`IsSilentAutoLaunch`) and simplified `havend`'s updater to invoke the installer directly with `/VERYSILENT /CLOSEAPPLICATIONS /NORESTART /LAUNCHUI=1` instead of a separate PowerShell wrapper.
+- **English Localization for `Last run: Never`**: Localized `formatDateTime` (`"Never"` in EN / `"Noch nie"` in DE) and `targetLabel` (`"Local / USB"` vs `"Lokal / USB"`).
+
 ## [0.3.4] - 2026-12-28
 
 ### Added

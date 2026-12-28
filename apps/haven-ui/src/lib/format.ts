@@ -32,11 +32,11 @@ export function formatUptime(secs: number): string {
   return `${days}d ${hrs % 24}h`;
 }
 
-export function formatDateTime(iso?: string | null): string {
-  if (!iso) return "Noch nie";
+export function formatDateTime(iso?: string | null, lang: "de" | "en" = "de"): string {
+  if (!iso) return lang === "en" ? "Never" : "Noch nie";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("de-DE", {
+  return d.toLocaleString(lang === "en" ? "en-US" : "de-DE", {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -45,10 +45,10 @@ export function formatDateTime(iso?: string | null): string {
   });
 }
 
-export function targetLabel(kind: string): string {
+export function targetLabel(kind: string, lang: "de" | "en" = "de"): string {
   switch (kind) {
     case "local":
-      return "Lokal / USB";
+      return lang === "en" ? "Local / USB" : "Lokal / USB";
     case "smb":
       return "SMB / NAS";
     case "sftp":

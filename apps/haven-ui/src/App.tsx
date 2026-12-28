@@ -72,7 +72,6 @@ import {
 import { JobEditorModal } from "./components/JobEditorModal";
 import { RestoreModal } from "./components/RestoreModal";
 import { HelpAboutModal } from "./components/HelpAboutModal";
-import { OnboardingModal } from "./components/OnboardingModal";
 import { SnapshotTree } from "./components/SnapshotTree";
 import { FileVersionsModal } from "./components/FileVersionsModal";
 import { ImportRepoModal } from "./components/ImportRepoModal";
@@ -101,7 +100,6 @@ export function App() {
   const [editingJob, setEditingJob] = useState<BackupJob | null>(null);
   const [deleteTargetJobId, setDeleteTargetJobId] = useState<string | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [forceOnboarding, setForceOnboarding] = useState(false);
 
   const [selectedSnap, setSelectedSnap] = useState<SnapshotSummary | null>(null);
   const [inspectedSnap, setInspectedSnap] = useState<Snapshot | null>(null);
@@ -873,8 +871,8 @@ export function App() {
                               )}
                             </div>
                             <p className="text-[11px] text-[var(--haven-muted)]">
-                              {targetLabel(job.target.kind)} · {backupModeLabel(job.backup_mode)} · {t.lastRun}:{" "}
-                              {formatDateTime(job.last_run_at)}
+                              {targetLabel(job.target.kind, lang)} · {backupModeLabel(job.backup_mode)} · {t.lastRun}:{" "}
+                              {formatDateTime(job.last_run_at, lang)}
                             </p>
                           </div>
                           <ButtonToProgress
@@ -904,7 +902,7 @@ export function App() {
                           <div>
                             <div className="font-medium">{run.job_name}</div>
                             <div className="text-[11px] text-[var(--haven-muted)]">
-                              {formatDateTime(run.started_at)} · {formatDuration(run.duration_ms)}
+                              {formatDateTime(run.started_at, lang)} · {formatDuration(run.duration_ms)}
                             </div>
                           </div>
                           <div className="text-right">
@@ -940,34 +938,12 @@ export function App() {
                 </div>
                 <h2 className="text-base font-semibold">{t.emptyJobsTitle}</h2>
                 <p className="max-w-md text-xs text-[var(--haven-muted)]">{t.emptyJobsDesc}</p>
-                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingJob(null);
-                      setEditorOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-4 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] transition cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {t.newBackup}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImportOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)] px-4 py-2 text-xs font-medium hover:border-[var(--haven-accent-border)] cursor-pointer"
-                  >
-                    <Upload className="h-3.5 w-3.5 text-[var(--haven-accent)]" />
-                    {t.importRepo}
-                  </button>
-                </div>
               </section>
             ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredJobs.map((job) => (
-                <VelocityTilt
+                <div
                   key={job.id}
-                  reducedMotion={reducedMotion}
                   className="glass-card rounded-2xl p-5 space-y-4"
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -985,7 +961,7 @@ export function App() {
                         )}
                       </div>
                       <p className="mt-1 text-xs text-[var(--haven-muted)]">
-                        {targetLabel(job.target.kind)} · {job.sources.length} {t.sourcesCount}
+                        {targetLabel(job.target.kind, lang)} · {job.sources.length} {t.sourcesCount}
                       </p>
                     </div>
 
@@ -1091,7 +1067,7 @@ export function App() {
 
                   <div className="flex items-center justify-between pt-1">
                     <span className="text-[11px] text-[var(--haven-muted)]">
-                      {t.lastRun}: {formatDateTime(job.last_run_at)}
+                      {t.lastRun}: {formatDateTime(job.last_run_at, lang)}
                     </span>
                     <div className="flex items-center gap-2">
                       {deleteTargetJobId === job.id && (
@@ -1112,7 +1088,7 @@ export function App() {
                       />
                     </div>
                   </div>
-                </VelocityTilt>
+                </div>
               ))}
             </div>
             ))}
@@ -1153,7 +1129,7 @@ export function App() {
                       </div>
                       <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--haven-muted)]">
                         <span>
-                          {formatDateTime(s.created_at)} · {backupModeLabel(s.backup_mode)}
+                          {formatDateTime(s.created_at, lang)} · {backupModeLabel(s.backup_mode)}
                         </span>
                         <span>
                           {s.total_files} {t.files} · {formatBytes(s.total_bytes)}
@@ -1175,7 +1151,7 @@ export function App() {
                       <div>
                         <h2 className="text-sm font-semibold">{selectedSnap.job_name}</h2>
                         <p className="text-[11px] text-[var(--haven-muted)]">
-                          {formatDateTime(selectedSnap.created_at)} · {formatBytes(selectedSnap.stored_bytes)}{" "}
+                          {formatDateTime(selectedSnap.created_at, lang)} · {formatBytes(selectedSnap.stored_bytes)}{" "}
                           {t.stored} ({t.original}: {formatBytes(selectedSnap.total_bytes)})
                         </p>
                       </div>
@@ -1288,7 +1264,7 @@ export function App() {
                 {filteredLogs.map((entry) => (
                   <div key={entry.id} className="flex items-start gap-3 py-2.5">
                     <span className="shrink-0 text-[var(--haven-muted)]">
-                      {formatDateTime(entry.timestamp)}
+                      {formatDateTime(entry.timestamp, lang)}
                     </span>
                     <span
                       className={`shrink-0 uppercase text-[10px] font-bold px-1.5 py-0.5 rounded ${
@@ -1323,7 +1299,6 @@ export function App() {
               exportIncludeSecrets={exportIncludeSecrets}
               onUpdateSetting={handleUpdateSetting}
               onChangeTheme={handleChangeTheme}
-              onOpenOnboarding={() => setForceOnboarding(true)}
               onCheckUpdates={handleCheckUpdates}
               onTestNotif={handleTestNotif}
               onRefreshLogs={async () => {
@@ -1341,19 +1316,6 @@ export function App() {
           )}
         </main>
       </div>
-
-      {/* First-Run Setup Assistant (Synvero-style OnboardingModal) */}
-      {settings && (!settings.onboarding_completed || forceOnboarding) && (
-        <OnboardingModal
-          settings={settings}
-          t={t}
-          onChange={handleSaveSettings}
-          onComplete={async () => {
-            await handleSaveSettings({ ...settings, onboarding_completed: true });
-            setForceOnboarding(false);
-          }}
-        />
-      )}
 
       <JobEditorModal
         open={editorOpen}

@@ -848,33 +848,35 @@ export function JobEditorModal({
                       layoutId="wizard-primary-target"
                     />
 
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      <button
-                        type="button"
-                        onClick={handleTest}
-                        disabled={testing}
-                        className={secondaryBtnCls}
-                      >
-                        {testing ? t.testingConnection : t.testConnection}
-                      </button>
-                      {testResult && (
-                        <span
-                          className={`inline-flex items-center gap-1.5 text-xs font-medium ${
-                            testResult.ok
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : "text-rose-600 dark:text-rose-400"
-                          }`}
+                    {job.target.kind !== "local" && (
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleTest}
+                          disabled={testing}
+                          className={secondaryBtnCls}
                         >
-                          {testResult.ok && (
-                            <CheckmarkDraw
-                              className="h-4 w-4 shrink-0"
-                              reducedMotion={reducedMotion}
-                            />
-                          )}
-                          {testResult.msg}
-                        </span>
-                      )}
-                    </div>
+                          {testing ? t.testingConnection : t.testConnection}
+                        </button>
+                        {testResult && (
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                              testResult.ok
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-rose-600 dark:text-rose-400"
+                            }`}
+                          >
+                            {testResult.ok && (
+                              <CheckmarkDraw
+                                className="h-4 w-4 shrink-0"
+                                reducedMotion={reducedMotion}
+                              />
+                            )}
+                            {testResult.msg}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {/* Optional 3-2-1 Secondary Offsite Replication */}
                     <div className="rounded-xl border border-slate-200/90 dark:border-white/10 bg-white dark:bg-slate-900/60 p-3.5 space-y-3">
@@ -1296,7 +1298,7 @@ export function JobEditorModal({
                   {t.tabPerformance}
                 </p>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                       {t.bandwidthLabel}
@@ -1593,9 +1595,13 @@ export function JobEditorModal({
 
           {step < 3 ? (
             <button
+              key="wizard-btn-next"
               type="button"
               disabled={step === 1 && !canProceedFromStep1}
-              onClick={goNext}
+              onClick={(e) => {
+                e.preventDefault();
+                goNext();
+              }}
               className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 px-5 text-sm font-medium text-white shadow-xs transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               {t.wizardNext}
@@ -1603,6 +1609,7 @@ export function JobEditorModal({
             </button>
           ) : (
             <button
+              key="wizard-btn-save"
               type="submit"
               disabled={saving || !canProceedFromStep1}
               className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 px-5 text-sm font-medium text-white shadow-xs transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"

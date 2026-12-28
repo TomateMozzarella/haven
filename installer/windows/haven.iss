@@ -3,7 +3,7 @@
 
 #define MyAppName "Haven"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.4"
+  #define MyAppVersion "0.3.5"
 #endif
 #define MyAppPublisher "TomateMozzarella"
 #define MyAppURL "https://github.com/TomateMozzarella/haven"
@@ -75,8 +75,14 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 [Run]
 Filename: "{app}\{#MyDaemonExeName}"; Flags: nowait runhidden
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: IsSilentAutoLaunch
 
 [Code]
+function IsSilentAutoLaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:LAUNCHUI|0}') = '1');
+end;
+
 procedure StopHavenProcesses();
 var
   ResultCode: Integer;

@@ -157,37 +157,14 @@ pub async fn install_update(info: &UpdateInfo, shutdown: Arc<Notify>) -> Result<
         std::fs::write(&staged_path, &bytes)?;
 
         if filename.ends_with(".exe") {
-            let exe_dir = std::env::current_exe()?
-                .parent()
-                .ok_or_else(|| anyhow!("Cannot resolve executable directory"))?
-                .to_path_buf();
-            let script_path = stage_dir.join("apply-setup-update.ps1");
-            let setup_esc = staged_path.to_string_lossy().replace('\'', "''");
-            let dir_esc = exe_dir.to_string_lossy().replace('\'', "''");
-            let ps_script = format!(
-                "Start-Sleep -Milliseconds 700\n\
-                 $p = Start-Process -FilePath '{setup_esc}' -ArgumentList '/VERYSILENT','/CLOSEAPPLICATIONS','/NORESTART' -PassThru -Wait\n\
-                 $daemon = Join-Path '{dir_esc}' 'havend.exe'\n\
-                 $ui = Join-Path '{dir_esc}' 'haven-ui.exe'\n\
-                 if (Test-Path $daemon) {{ Start-Process -FilePath $daemon -WindowStyle Hidden }}\n\
-                 Start-Sleep -Milliseconds 500\n\
-                 if (Test-Path $ui) {{ Start-Process -FilePath $ui }}\n"
-            );
-            std::fs::write(&script_path, ps_script)?;
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                std::process::Command::new("powershell")
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .args([
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                        &script_path.to_string_lossy(),
-                    ])
-                    .spawn()?;
-            }
+            std::process::Command::new(&staged_path)
+                .args([
+                    "/VERYSILENT",
+                    "/CLOSEAPPLICATIONS",
+                    "/NORESTART",
+                    "/LAUNCHUI=1",
+                ])
+                .spawn()?;
             let sd = Arc::clone(&shutdown);
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
