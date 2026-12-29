@@ -60,10 +60,10 @@ Most backup tools force an uncomfortable trade-off: open-source tools often run 
 |---|---|
 | **Streaming Engine & Speed** | Bounded-memory **StreamCDC**, parallel **rayon** compression/encryption workers, **16 MiB packfiles** (`packs/*.pack` + encrypted `index/*.idx` with legacy chunk fallback), **SQLite fast-skip cache**, and adaptive **Zstandard** compression. |
 | **Backup Strategies & 3-2-1** | True **Incremental-Forever**, **Full**, **Incremental**, and **Differential** chains with periodic `full_every_n_runs`, chain-safe GFS pruning, pack repacking, and UI-configurable **3-2-1 secondary replication**. |
-| **Zero-Knowledge & Credential Security** | Client-side **AES-256-GCM** or **XChaCha20-Poly1305** with **Argon2id** and `ZeroizeOnDrop`. Local secrets sealed via **Windows DPAPI** (`CryptProtectData`) or machine-bound **XChaCha20-Poly1305**. |
-| **Storage Targets & Resilience** | **Local / USB Drives** (volume-label/serial auto-trigger), **SMB / NAS**, **persistent pure-Rust SFTP** (password & SSH key), **S3-Compatible Cloud** (paginated `ListObjectsV2` + SigV4), **WebDAV**, and exponential-backoff retries. |
-| **Disaster Recovery & Restore UX** | **Import Existing Repository**, backup/restore **Dry-Run Previews**, **hierarchical folder tree**, **File Version Timeline**, and **1-click restore to original location** (`mtime` & Unix permissions preserved). |
-| **Power, Maintenance & Alerts** | Native Win32 **battery detection**, metered-network pause, low CPU/I/O priority, **post-backup Sleep/Shutdown**, **time-window bandwidth limits**, **auto-prune**, **sample bit-rot verification**, **Desktop**, **ntfy**, **Gotify**, **Webhooks**, **SMTP email**, selective encrypted **Backup & Import**, **Diagnostics & Logs**, and **SHA-256 verified 1-click updates** with automatic UI relaunch. |
+| **Zero-Knowledge, Ransomware Guard & Immutability** | Client-side **AES-256-GCM** or **XChaCha20-Poly1305** with **Argon2id** and `ZeroizeOnDrop`. Local secrets sealed via **Windows DPAPI** / machine key. Built-in **Ransomware / Mass-Change Early Warning** (suspends auto-prune & alerts), **Immutable Append-Only Mode**, and **S3 Object Lock** (`GOVERNANCE` / `COMPLIANCE`). |
+| **Storage Targets & 70+ Clouds** | **Local / USB Drives** (volume-label/serial auto-trigger), **SMB / NAS**, **persistent pure-Rust SFTP**, **S3-Compatible Cloud** (paginated `ListObjectsV2` + SigV4 + Object Lock), **WebDAV**, native **Azure Blob Storage** (SAS & SharedKey), and universal **`rclone` bridge** (OneDrive, Google Drive, Dropbox, GCS, Box, Mega, FTP/FTPS, etc.). |
+| **Disaster Recovery, Mounts & Restore UX** | **Import Existing Repository**, **Mountable Read-Only Snapshots** (virtual drive letter on Windows / read-only folder on Linux), backup/restore **Dry-Run Previews** with excluded-file reasons, **hierarchical folder tree**, **File Version Timeline**, and **1-click restore to original location**. |
+| **Filters, Analytics & Power** | **Max file size**, **Regex excludes**, hidden/system filters, **Symlink policies** (`Skip` / `StoreLink` / `Follow`), **30-Day Time-Series Charts** (storage, throughput & duration), Win32 battery/metered pause, post-backup Sleep/Shutdown, **Desktop / ntfy / Gotify / Webhook / SMTP**, and **SHA-256 verified 1-click updates**. |
 
 ---
 
@@ -74,12 +74,11 @@ Most backup tools force an uncomfortable trade-off: open-source tools often run 
 [ haven (CLI & Recovery)                            ] ──┼── Local IPC (Named Pipe / Unix Socket) ──▶ [ havend (Daemon + Dynamic Tray, ~2–4 MiB) ]
                                                                                                                   │
                                                                                                                   ▼
-                                                                                     [ haven-core: StreamCDC · Packfiles · Fast-Skip · AEAD · Retries ]
+                                                                             [ haven-core: StreamCDC · Packfiles · Fast-Skip · Anomaly Guard · Mounts ]
                                                                                                                   │
-                                                                                            ┌─────────┬───────────┼──────────┬────────┐
-                                                                                            ▼         ▼           ▼          ▼        ▼
-                                                                                       Local / USB  SMB/NAS   Pure-Rust  S3 (v2)   WebDAV
-                                                                                      (Volume ID)               SFTP
+                                                                            ┌─────────┬──────────┬──────────┬─────┴────┬────────┬──────────┐
+                                                                            ▼         ▼          ▼          ▼          ▼        ▼          ▼
+                                                                       Local / USB  SMB/NAS  Pure-Rust   S3 (+Lock)  WebDAV  Azure Blob  Rclone (70+)
 ```
 
 ---

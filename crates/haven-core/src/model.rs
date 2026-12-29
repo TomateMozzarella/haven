@@ -80,6 +80,12 @@ pub enum StorageTarget {
         secret_access_key: String,
         #[serde(default)]
         force_path_style: bool,
+        /// Optional S3 Object Lock mode (`"GOVERNANCE"` or `"COMPLIANCE"`).
+        #[serde(default)]
+        object_lock_mode: Option<String>,
+        /// Retention period in days for S3 Object Lock (1..=3650).
+        #[serde(default)]
+        object_lock_retain_days: Option<u32>,
     },
     WebDav {
         url: String,
@@ -87,6 +93,31 @@ pub enum StorageTarget {
         username: Option<String>,
         #[serde(default)]
         password: Option<String>,
+    },
+    /// Universal `rclone` bridge unlocking 70+ cloud providers (OneDrive, Google Drive, Dropbox, GCS, Box, Mega, FTP, etc.).
+    Rclone {
+        /// Configured rclone remote name (e.g. `onedrive`, `gdrive`, `dropbox`).
+        remote: String,
+        /// Remote folder path inside the remote (e.g. `Backups/Haven`).
+        #[serde(default)]
+        path: String,
+        /// Optional custom path to `rclone.conf`.
+        #[serde(default)]
+        config_path: Option<String>,
+        /// Optional custom path to `rclone` executable (defaults to `rclone` on PATH).
+        #[serde(default)]
+        binary_path: Option<String>,
+    },
+    /// Native Azure Blob Storage REST backend (supports SAS token or SharedKey HMAC-SHA256).
+    AzureBlob {
+        account: String,
+        container: String,
+        #[serde(default)]
+        prefix: String,
+        #[serde(default)]
+        sas_token: Option<String>,
+        #[serde(default)]
+        shared_key: Option<String>,
     },
 }
 
@@ -251,6 +282,40 @@ impl Default for PerformanceConfig {
     }
 }
 
+/// Strategy for handling symbolic links during backup scans.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SymlinkPolicy {
+    #[default]
+    Skip,
+    StoreLink,
+    Follow,
+}
+
+/// Advanced exclusion & metadata filter rules (v0.4.0).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct AdvancedFilterConfig {
+    /// Optional maximum file size in bytes (files larger than this are skipped).
+    #[serde(default)]
+    pub max_file_size_bytes: Option<u64>,
+    /// Optional regular expressions matched against normalized forward-slash paths.
+    #[serde(default)]
+    pub regex_exclude: Vec<String>,
+    /// Skip hidden files/folders (dotfiles on Unix, `FILE_ATTRIBUTE_HIDDEN` on Windows).
+    #[serde(default)]
+    pub skip_hidden_files: bool,
+    /// Skip OS system files (`FILE_ATTRIBUTE_SYSTEM` on Windows).
+    #[serde(default)]
+    pub skip_system_files: bool,
+    /// Symlink handling strategy (`skip`, `store_link`, or `follow`).
+    #[serde(default)]
+    pub symlink_policy: SymlinkPolicy,
+}
+
+fn default_anomaly_threshold() -> u8 {
+    50
+}
+
 /// Complete configuration for a backup job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupJob {
@@ -291,6 +356,17 @@ pub struct BackupJob {
     #[serde(default)]
     pub filter_presets: Vec<String>,
     #[serde(default)]
+    pub advanced_filters: AdvancedFilterConfig,
+    /// Enable ransomware / mass-change anomaly detection (suspends auto-prune & alerts).
+    #[serde(default = "default_true")]
+    pub anomaly_detection_enabled: bool,
+    /// Percentage of files changed/deleted that triggers an anomaly alert (default 50%).
+    #[serde(default = "default_anomaly_threshold")]
+    pub anomaly_change_threshold_pct: u8,
+    /// Immutable Append-Only mode: refuses snapshot deletion and pruning for this job.
+    #[serde(default)]
+    pub append_only: bool,
+    #[serde(default)]
     pub performance: PerformanceConfig,
     #[serde(default)]
     pub hooks: HookConfig,
@@ -325,6 +401,10 @@ impl BackupJob {
             include_patterns: Vec::new(),
             exclude_patterns: Vec::new(),
             filter_presets: vec!["system_temp".into(), "dev_caches".into()],
+            advanced_filters: AdvancedFilterConfig::default(),
+            anomaly_detection_enabled: true,
+            anomaly_change_threshold_pct: 50,
+            append_only: false,
             performance: PerformanceConfig::default(),
             hooks: HookConfig::default(),
             created_at: now,
@@ -362,6 +442,9 @@ pub struct FileEntry {
     /// Full file BLAKE3 hash for fast integrity verification.
     #[serde(default)]
     pub file_hash: Option<String>,
+    /// Target path if this entry represents a stored symbolic link (`SymlinkPolicy::StoreLink`).
+    #[serde(default)]
+    pub symlink_target: Option<String>,
 }
 
 /// Cached local file metadata used for millisecond `mtime + size` fast-skip checks.
@@ -532,6 +615,13 @@ pub struct FileVersionEntry {
     pub file_hash: Option<String>,
 }
 
+/// Sample of an excluded file with the rule that matched it (for transparent dry-run preview).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExcludedFileSample {
+    pub path: String,
+    pub reason: String,
+}
+
 /// Preview report produced by backup dry-run without reading file bodies or writing data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DryRunBackupReport {
@@ -542,6 +632,8 @@ pub struct DryRunBackupReport {
     pub estimated_read_bytes: u64,
     pub excluded_count: u64,
     pub sample_files: Vec<String>,
+    #[serde(default)]
+    pub excluded_sample: Vec<ExcludedFileSample>,
 }
 
 /// Preview report produced by restore dry-run without writing any files.
@@ -584,6 +676,31 @@ pub struct LogEntry {
     pub message: String,
 }
 
+/// Single daily bucket for 30-day time-series analytics charts (v0.4.0).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DailyMetricPoint {
+    /// ISO date string (`YYYY-MM-DD`).
+    pub date: String,
+    pub original_bytes: u64,
+    pub stored_bytes: u64,
+    pub avg_throughput_bps: u64,
+    pub avg_duration_ms: u64,
+    pub dedup_ratio_pct: f32,
+    pub runs_ok: u32,
+    pub runs_failed: u32,
+}
+
+/// Active read-only mounted snapshot handle (v0.4.0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MountedSnapshotInfo {
+    pub snapshot_id: String,
+    pub job_id: String,
+    pub job_name: String,
+    pub mount_point: String,
+    pub mounted_at: DateTime<Utc>,
+    pub backend_kind: String,
+}
+
 /// Aggregated statistics for the Analytics dashboard.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DashboardStats {
@@ -600,6 +717,8 @@ pub struct DashboardStats {
     pub avg_throughput_bps: u64,
     pub recent_runs: Vec<RunRecord>,
     pub storage_by_job: HashMap<String, (u64, u64)>,
+    #[serde(default)]
+    pub daily_series: Vec<DailyMetricPoint>,
 }
 
 /// SMTP email reporting configuration.

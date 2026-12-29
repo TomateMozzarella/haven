@@ -208,7 +208,7 @@ fn dpapi_unprotect(b64: &str) -> Result<Vec<u8>> {
 
 fn transform_target_secrets(target: &mut StorageTarget, f: impl Fn(&str) -> Result<String>) {
     match target {
-        StorageTarget::Local { .. } => {}
+        StorageTarget::Local { .. } | StorageTarget::Rclone { .. } => {}
         StorageTarget::Smb { password, .. }
         | StorageTarget::Sftp { password, .. }
         | StorageTarget::WebDav { password, .. } => {
@@ -223,6 +223,22 @@ fn transform_target_secrets(target: &mut StorageTarget, f: impl Fn(&str) -> Resu
         } => {
             if let Ok(next) = f(secret_access_key) {
                 *secret_access_key = next;
+            }
+        }
+        StorageTarget::AzureBlob {
+            sas_token,
+            shared_key,
+            ..
+        } => {
+            if let Some(ref mut s) = sas_token {
+                if let Ok(next) = f(s) {
+                    *s = next;
+                }
+            }
+            if let Some(ref mut k) = shared_key {
+                if let Ok(next) = f(k) {
+                    *k = next;
+                }
             }
         }
     }

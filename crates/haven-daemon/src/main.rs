@@ -38,6 +38,7 @@ struct DaemonState {
     started_at: Instant,
     active_runs: Mutex<HashMap<String, Arc<RunControl>>>,
     latest_update: Mutex<Option<UpdateInfo>>,
+    mounts: haven_core::mount::SnapshotMountManager,
     events_tx: broadcast::Sender<DaemonEvent>,
     tray_bridge: Arc<TrayBridge>,
     shutdown: Arc<Notify>,
@@ -52,6 +53,7 @@ impl DaemonState {
             started_at: Instant::now(),
             active_runs: Mutex::new(HashMap::new()),
             latest_update: Mutex::new(None),
+            mounts: haven_core::mount::SnapshotMountManager::new(),
             events_tx,
             tray_bridge,
             shutdown: Arc::new(Notify::new()),
@@ -141,17 +143,53 @@ impl DaemonState {
             .await;
             let duration_ms = timer.elapsed().as_millis() as u64;
 
+            let prev_snap_files = if job.anomaly_detection_enabled {
+                let prev_id = state
+                    .db
+                    .list_cached_snapshots(Some(&job.id))
+                    .ok()
+                    .and_then(|list| list.into_iter().next())
+                    .map(|s| s.id);
+                if let Some(pid) = prev_id {
+                    haven_core::engine::load_snapshot(&job, &pid)
+                        .await
+                        .map(|s| s.files)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+
+            let mut anomaly_triggered = false;
             let (status, files, orig, stored, snap_id, mut msg) = match result {
                 Ok(snap) => {
                     let _ = state.db.cache_snapshot(&snap);
                     let _ = state.db.save_file_cache(&job.id, &snap.files);
-                    let msg = format!(
+                    let mut msg = format!(
                         "Backup completed: {} files ({} bytes stored)",
                         snap.total_files, snap.stored_bytes
                     );
+                    let mut run_status = RunStatus::Success;
+                    if job.anomaly_detection_enabled && !prev_snap_files.is_empty() {
+                        let report = haven_core::anomaly::analyze_snapshot_anomaly(
+                            &prev_snap_files,
+                            &snap.files,
+                            job.anomaly_change_threshold_pct,
+                        );
+                        if report.triggered {
+                            anomaly_triggered = true;
+                            run_status = RunStatus::Warning;
+                            if let Some(summary) = report.summary {
+                                let _ = state.db.add_log("warn", Some(&job.id), &summary);
+                                msg.push_str(&format!(" · {summary}"));
+                            }
+                        }
+                    }
                     let _ = state.db.add_log("info", Some(&job.id), &msg);
                     (
-                        RunStatus::Success,
+                        run_status,
                         snap.total_files,
                         snap.total_bytes,
                         snap.stored_bytes,
@@ -173,9 +211,9 @@ impl DaemonState {
 
             let mut final_status = status;
 
-            // Automatic post-backup maintenance: GFS prune and sample bit-rot verification.
-            if final_status == RunStatus::Success {
-                if job.auto_prune_after_backup {
+            // Automatic post-backup maintenance: GFS prune (suspended on anomaly or append-only!) and sample bit-rot verification.
+            if final_status == RunStatus::Success || final_status == RunStatus::Warning {
+                if job.auto_prune_after_backup && !anomaly_triggered && !job.append_only {
                     match prune_repository(&job).await {
                         Ok(report) => {
                             if let Ok(snaps) = list_repo_snapshots(&job).await {
@@ -723,6 +761,60 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
                 "recent_logs": logs,
             }))
         }
+        IpcRequest::MountSnapshot {
+            job_id,
+            snapshot_id,
+            mount_point,
+        } => match state.db.get_job(&job_id) {
+            Ok(job) => match state.mounts.prepare_staging_dir(&snapshot_id) {
+                Ok(staging) => {
+                    let req = haven_core::model::RestoreRequest {
+                        job_id: job.id.clone(),
+                        snapshot_id: snapshot_id.clone(),
+                        paths: Vec::new(),
+                        destination: staging.to_string_lossy().to_string(),
+                        conflict: haven_core::model::ConflictStrategy::Overwrite,
+                        restore_to_original: false,
+                    };
+                    match restore_snapshot(&job, &req).await {
+                        Ok(_) => match state.mounts.register_mount(
+                            snapshot_id.clone(),
+                            job.id.clone(),
+                            job.name.clone(),
+                            staging,
+                            mount_point.as_deref(),
+                        ) {
+                            Ok(info) => {
+                                let _ = state.db.add_log(
+                                    "info",
+                                    Some(&job.id),
+                                    &format!(
+                                        "Mounted snapshot {} read-only at {}",
+                                        &snapshot_id[..snapshot_id.len().min(8)],
+                                        info.mount_point
+                                    ),
+                                );
+                                IpcResponse::success(info)
+                            }
+                            Err(e) => IpcResponse::err(e.to_string()),
+                        },
+                        Err(e) => IpcResponse::err(e.to_string()),
+                    }
+                }
+                Err(e) => IpcResponse::err(e.to_string()),
+            },
+            Err(e) => IpcResponse::err(e.to_string()),
+        },
+        IpcRequest::UnmountSnapshot { mount_point } => match state.mounts.unmount(&mount_point) {
+            Ok(ok) => {
+                let _ = state
+                    .db
+                    .add_log("info", None, &format!("Unmounted snapshot at {mount_point}"));
+                IpcResponse::success(ok)
+            }
+            Err(e) => IpcResponse::err(e.to_string()),
+        },
+        IpcRequest::ListMounts => IpcResponse::success(state.mounts.list()),
         IpcRequest::Shutdown => {
             state.shutdown.notify_one();
             state.shutdown.notify_waiters();
@@ -919,6 +1011,7 @@ async fn main() -> Result<()> {
         }
     }
 
+    state.mounts.unmount_all();
     cleanup_stale_socket();
     std::process::exit(0);
 }

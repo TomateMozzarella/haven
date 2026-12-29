@@ -76,12 +76,29 @@ export function DryRunModal({
                 ))}
               </div>
               {report.sample_files.length > 0 && (
-                <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/50 p-3 max-h-44 overflow-y-auto thin-scroll font-mono text-[11px] space-y-1 text-[var(--haven-muted)]">
+                <div className="rounded-xl border border-[var(--haven-border)] bg-[var(--haven-bg)]/50 p-3 max-h-36 overflow-y-auto thin-scroll font-mono text-[11px] space-y-1 text-[var(--haven-muted)]">
                   {report.sample_files.map((f) => (
                     <div key={f} className="truncate">
                       {f}
                     </div>
                   ))}
+                </div>
+              )}
+              {report.excluded_sample && report.excluded_sample.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {t.dryRunExcluded} ({report.excluded_sample.length})
+                  </div>
+                  <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 max-h-32 overflow-y-auto thin-scroll font-mono text-[11px] space-y-1">
+                    {report.excluded_sample.map((ex, i) => (
+                      <div key={`${ex.path}-${i}`} className="flex items-center justify-between gap-2">
+                        <span className="truncate text-slate-700 dark:text-slate-300">{ex.path}</span>
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                          {ex.reason}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </>

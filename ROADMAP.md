@@ -26,7 +26,7 @@ For deep architectural specifications (crates, OS APIs, storage formats, IPC sch
 
 ---
 
-## v0.3.0 — Rock-Solid Engine, Security, Recovery & Windows UX *(Current Release)*
+## v0.3.0–v0.3.6 — Rock-Solid Engine, Security, Recovery & Windows UX *(Released)*
 Delivers **all Category A daily-driver priorities** and resolves every gap surfaced by the v0.2.0 audit:
 
 - [x] **Streaming Engine + Parallel Workers + Fast-Skip Cache**
@@ -70,12 +70,12 @@ Delivers **all Category A daily-driver priorities** and resolves every gap surfa
 
 ---
 
-## v0.4.0 — Power-User, Cloud Diversity & Analytics *(Planned — Category B)*
-- [ ] **Cloud Provider Ecosystem**: Native OAuth2/API backends for **OneDrive**, **Google Drive**, **Dropbox**, **FTP/FTPS**, **Azure Blob**, and **GCS** — plus optional **`rclone` bridge backend** (unlocking 70+ providers immediately)
-- [ ] **Mountable Encrypted Snapshots**: Mount snapshots read-only as a virtual drive (**WinFsp** on Windows / **FUSE3** on Linux) to browse directly in Explorer/Files
-- [ ] **Anomaly / Ransomware Early Warning & Immutable Backups**: Change-rate/rename-ratio detector that halts auto-prune and alerts on mass encryption events, plus **S3 Object Lock** & **Append-Only** repository mode
-- [ ] **Advanced Filters & Metadata**: Max file size, regex patterns, hidden/system attribute filters, symlink strategy (follow vs. store-link), and excluded-file preview
-- [ ] **30-Day Time-Series Analytics Charts**: Interactive storage growth, throughput trend, duration, and deduplication ratio graphs
+## v0.4.0 — Power-User, Cloud Diversity & Analytics *(Current Release — Category B)*
+- [x] **Cloud Provider Ecosystem**: Universal **`rclone` bridge backend** (unlocking 70+ cloud providers: OneDrive, Google Drive, Dropbox, Box, Mega, GCS, FTP/FTPS, etc.) + native pure-Rust **Azure Blob Storage** (SAS & SharedKey HMAC-SHA256)
+- [x] **Mountable Read-Only Snapshots**: One-click **Mount / Open / Unmount** as a read-only virtual drive letter on Windows (`H:\`) or read-only virtual folder on Linux — browse encrypted backups directly in Explorer/Files with automatic cleanup
+- [x] **Anomaly / Ransomware Early Warning & Immutable Backups**: Mass-change & ransomware-extension detector (`anomaly.rs`) that halts auto-prune and alerts immediately, plus **Immutable Append-Only Mode** and **S3 Object Lock** (`GOVERNANCE` / `COMPLIANCE`)
+- [x] **Advanced Filters & Metadata**: Max file size, **Regex** exclude patterns, hidden/system attribute filters, **Symlink Policy** (`Skip` / `StoreLink` / `Follow`), and transparent excluded-file preview in Dry-Run
+- [x] **30-Day Time-Series Analytics Charts**: Interactive zero-dependency SVG charts for 30-day storage growth (Original vs. Stored), throughput trend, and backup duration/health
 
 ---
 

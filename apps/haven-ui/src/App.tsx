@@ -76,6 +76,8 @@ import { FileVersionsModal } from "./components/FileVersionsModal";
 import { ImportRepoModal } from "./components/ImportRepoModal";
 import { DryRunModal } from "./components/DryRunModal";
 import { SettingsView } from "./components/SettingsView";
+import { AnalyticsCharts } from "./components/AnalyticsCharts";
+import type { MountedSnapshotInfo } from "./types";
 
 type NavTab = "overview" | "jobs" | "snapshots" | "stats" | "settings";
 
@@ -120,6 +122,9 @@ export function App() {
   const windowShownRef = useRef(false);
   const daemonBootedRef = useRef(false);
 
+  const [mounts, setMounts] = useState<MountedSnapshotInfo[]>([]);
+  const [mountingSnap, setMountingSnap] = useState(false);
+
   const lang: Lang = settings?.language === "en" ? "en" : "de";
   const t = useMemo(() => getDict(lang), [lang]);
   const reducedMotion = settings?.reduced_motion ?? false;
@@ -142,13 +147,14 @@ export function App() {
         daemonBootedRef.current = true;
         await havenApi.ensureDaemon();
       }
-      const [st, jb, sn, dash, lg, cfg] = await Promise.all([
+      const [st, jb, sn, dash, lg, cfg, mnts] = await Promise.all([
         havenApi.status(),
         havenApi.listJobs(),
         havenApi.listSnapshots(),
         havenApi.getStats(),
         havenApi.listLogs(150),
         havenApi.getSettings(),
+        havenApi.listMounts().catch(() => [] as MountedSnapshotInfo[]),
       ]);
       setDaemonStatus(st);
       setJobs(jb);
@@ -156,6 +162,7 @@ export function App() {
       setStats(dash);
       setLogs(lg);
       setSettings(cfg);
+      setMounts(mnts);
       if (st.update_info) setUpdateInfo(st.update_info);
     } catch (e) {
       setDaemonStatus(null);
@@ -1141,17 +1148,93 @@ export function App() {
                           {t.stored} ({t.original}: {formatBytes(selectedSnap.total_bytes)})
                         </p>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <SearchExpand
                           value={fileQuery}
                           onChange={setFileQuery}
                           placeholder={t.filterFiles}
                           reducedMotion={reducedMotion}
                         />
+                        {(() => {
+                          const activeMount = mounts.find((m) => m.snapshot_id === selectedSnap.id);
+                          if (activeMount) {
+                            return (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void havenApi.openFolder(activeMount.mount_point)}
+                                  className="glass-surface inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:border-emerald-500/50 transition cursor-pointer"
+                                >
+                                  <HardDrive className="h-3.5 w-3.5" />
+                                  {activeMount.mount_point}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await havenApi.unmountSnapshot(activeMount.mount_point);
+                                      setMounts((cur) =>
+                                        cur.filter((m) => m.mount_point !== activeMount.mount_point)
+                                      );
+                                      notify(
+                                        lang === "de"
+                                          ? `Snapshot ausgehängt (${activeMount.mount_point})`
+                                          : `Unmounted snapshot (${activeMount.mount_point})`,
+                                        "info"
+                                      );
+                                    } catch (e) {
+                                      notify(e instanceof Error ? e.message : "Unmount failed", "err");
+                                    }
+                                  }}
+                                  className="glass-surface inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-sky-600/40 transition cursor-pointer"
+                                >
+                                  {lang === "de" ? "Aushängen" : "Unmount"}
+                                </button>
+                              </>
+                            );
+                          }
+                          return (
+                            <button
+                              type="button"
+                              disabled={mountingSnap}
+                              onClick={async () => {
+                                setMountingSnap(true);
+                                try {
+                                  const info = await havenApi.mountSnapshot(
+                                    selectedSnap.job_id,
+                                    selectedSnap.id
+                                  );
+                                  setMounts((cur) => [...cur, info]);
+                                  notify(
+                                    lang === "de"
+                                      ? `Snapshot schreibgeschützt eingehängt: ${info.mount_point}`
+                                      : `Mounted snapshot read-only at ${info.mount_point}`,
+                                    "ok"
+                                  );
+                                  void havenApi.openFolder(info.mount_point);
+                                } catch (e) {
+                                  notify(e instanceof Error ? e.message : "Mount failed", "err");
+                                } finally {
+                                  setMountingSnap(false);
+                                }
+                              }}
+                              className="glass-surface inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition disabled:opacity-50 cursor-pointer"
+                            >
+                              <HardDrive className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                              {mountingSnap
+                                ? lang === "de"
+                                  ? "Hänge ein…"
+                                  : "Mounting…"
+                                : lang === "de"
+                                  ? "Einhängen"
+                                  : "Mount"}
+                            </button>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() => setRestoreOpen(true)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--haven-accent)] hover:bg-[var(--haven-accent-strong)] px-3 py-2 text-xs font-semibold text-[var(--haven-accent-ink)] transition cursor-pointer"
+                          className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 px-3.5 text-xs font-semibold text-white transition cursor-pointer"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
                           {t.restore}
@@ -1160,10 +1243,14 @@ export function App() {
                           label={t.deleteBtn}
                           holdingLabel={t.deletingSnap}
                           onConfirm={async () => {
-                            await havenApi.deleteSnapshot(selectedSnap.job_id, selectedSnap.id);
-                            setSelectedSnap(null);
-                            setInspectedSnap(null);
-                            refreshAll();
+                            try {
+                              await havenApi.deleteSnapshot(selectedSnap.job_id, selectedSnap.id);
+                              setSelectedSnap(null);
+                              setInspectedSnap(null);
+                              refreshAll();
+                            } catch (e) {
+                              notify(e instanceof Error ? e.message : "Delete blocked", "err");
+                            }
                           }}
                           reducedMotion={reducedMotion}
                         />
@@ -1206,33 +1293,38 @@ export function App() {
                 <p className="max-w-md text-xs text-[var(--haven-muted)]">{t.emptyStatsDesc}</p>
               </section>
             ) : (
-            <section className="glass-card rounded-2xl p-5 space-y-4">
-              <h2 className="text-sm font-semibold">{t.statsTitle}</h2>
-              {Object.entries(stats?.storage_by_job ?? {}).map(([name, [orig, stored]]) => {
-                const ratio = orig > 0 ? Math.max(4, Math.min(100, (stored / orig) * 100)) : 0;
-                const savedPct = orig > 0 ? ((orig - stored) / orig) * 100 : 0;
-                return (
-                  <div key={name} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium">{name}</span>
-                      <span className="text-[var(--haven-muted)]">
-                        {formatBytes(stored)} {t.stored} / {formatBytes(orig)} (
-                        <strong className="text-[var(--haven-accent)]">
-                          {savedPct.toFixed(1)} % {t.savedPct}
-                        </strong>
-                        )
-                      </span>
+            <div className="space-y-4">
+              {stats?.daily_series && stats.daily_series.length > 0 && (
+                <AnalyticsCharts series={stats.daily_series} lang={lang} />
+              )}
+              <section className="glass-card rounded-2xl p-5 space-y-4">
+                <h2 className="text-sm font-semibold">{t.statsTitle}</h2>
+                {Object.entries(stats?.storage_by_job ?? {}).map(([name, [orig, stored]]) => {
+                  const ratio = orig > 0 ? Math.max(4, Math.min(100, (stored / orig) * 100)) : 0;
+                  const savedPct = orig > 0 ? ((orig - stored) / orig) * 100 : 0;
+                  return (
+                    <div key={name} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium">{name}</span>
+                        <span className="text-[var(--haven-muted)]">
+                          {formatBytes(stored)} {t.stored} / {formatBytes(orig)} (
+                          <strong className="text-[var(--haven-accent)]">
+                            {savedPct.toFixed(1)} % {t.savedPct}
+                          </strong>
+                          )
+                        </span>
+                      </div>
+                      <div className="h-3 w-full rounded-full bg-[var(--haven-surface-elevated)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[var(--haven-accent)]"
+                          style={{ width: `${ratio}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="h-3 w-full rounded-full bg-[var(--haven-surface-elevated)] overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[var(--haven-accent)]"
-                        style={{ width: `${ratio}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </section>
+                  );
+                })}
+              </section>
+            </div>
             ))}
 
           {nav === "settings" && settings && (

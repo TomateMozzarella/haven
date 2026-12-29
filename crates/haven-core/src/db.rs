@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use crate::crypto::{decrypt_with_passphrase, encrypt_with_passphrase};
 use crate::error::{HavenError, Result};
 use crate::model::{
-    AppSettings, BackupJob, CachedFileEntry, DashboardStats, FileEntry, LogEntry, RunRecord,
-    RunStatus, SettingsExportBundle, Snapshot, SnapshotSummary,
+    AppSettings, BackupJob, CachedFileEntry, DailyMetricPoint, DashboardStats, FileEntry, LogEntry,
+    RunRecord, RunStatus, SettingsExportBundle, Snapshot, SnapshotSummary,
 };
 use crate::secrets;
 
@@ -470,6 +470,66 @@ impl HavenDb {
             throughput_samples.iter().sum::<u64>() / throughput_samples.len() as u64
         };
 
+        // Build 30-day time-series buckets (oldest -> newest)
+        #[derive(Default)]
+        struct DayBucket {
+            orig: u64,
+            stored: u64,
+            tp_sum: u64,
+            tp_cnt: u64,
+            dur_sum: u64,
+            ok_cnt: u32,
+            fail_cnt: u32,
+        }
+        let today = Utc::now().date_naive();
+        let mut day_buckets: HashMap<String, DayBucket> = HashMap::new();
+        for s in &snapshots {
+            let d = s.created_at.date_naive().format("%Y-%m-%d").to_string();
+            let b = day_buckets.entry(d).or_default();
+            b.orig = b.orig.saturating_add(s.total_bytes);
+            b.stored = b.stored.saturating_add(s.stored_bytes);
+        }
+        for r in &runs {
+            let d = r.started_at.date_naive().format("%Y-%m-%d").to_string();
+            let b = day_buckets.entry(d).or_default();
+            if r.throughput_bps > 0 {
+                b.tp_sum = b.tp_sum.saturating_add(r.throughput_bps);
+                b.tp_cnt = b.tp_cnt.saturating_add(1);
+            }
+            b.dur_sum = b.dur_sum.saturating_add(r.duration_ms);
+            if r.status == RunStatus::Failed {
+                b.fail_cnt = b.fail_cnt.saturating_add(1);
+            } else if r.status == RunStatus::Success || r.status == RunStatus::Warning {
+                b.ok_cnt = b.ok_cnt.saturating_add(1);
+            }
+        }
+
+        let mut daily_series = Vec::with_capacity(30);
+        for offset in (0..30).rev() {
+            let date = (today - chrono::Duration::days(offset))
+                .format("%Y-%m-%d")
+                .to_string();
+            let b = day_buckets.remove(&date).unwrap_or_default();
+            let total_day_runs = u64::from(b.ok_cnt + b.fail_cnt);
+            let avg_tp = b.tp_sum.checked_div(b.tp_cnt).unwrap_or(0);
+            let avg_dur = b.dur_sum.checked_div(total_day_runs).unwrap_or(0);
+            let dedup_pct = if b.orig > 0 {
+                (b.orig.saturating_sub(b.stored) as f64 / b.orig as f64 * 100.0) as f32
+            } else {
+                0.0
+            };
+            daily_series.push(DailyMetricPoint {
+                date,
+                original_bytes: b.orig,
+                stored_bytes: b.stored,
+                avg_throughput_bps: avg_tp,
+                avg_duration_ms: avg_dur,
+                dedup_ratio_pct: dedup_pct,
+                runs_ok: b.ok_cnt,
+                runs_failed: b.fail_cnt,
+            });
+        }
+
         Ok(DashboardStats {
             total_jobs: jobs.len(),
             active_jobs: jobs.iter().filter(|j| j.enabled).count(),
@@ -484,6 +544,7 @@ impl HavenDb {
             avg_throughput_bps: avg_throughput,
             recent_runs: runs.into_iter().take(20).collect(),
             storage_by_job,
+            daily_series,
         })
     }
 
@@ -564,7 +625,16 @@ fn strip_target_secrets(target: &mut crate::model::StorageTarget) {
         crate::model::StorageTarget::S3 {
             secret_access_key, ..
         } => *secret_access_key = String::new(),
-        crate::model::StorageTarget::Local { .. } => {}
+        crate::model::StorageTarget::AzureBlob {
+            sas_token,
+            shared_key,
+            ..
+        } => {
+            *sas_token = None;
+            *shared_key = None;
+        }
+        crate::model::StorageTarget::Local { .. }
+        | crate::model::StorageTarget::Rclone { .. } => {}
     }
 }
 

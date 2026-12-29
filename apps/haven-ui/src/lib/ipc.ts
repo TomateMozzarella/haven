@@ -10,6 +10,7 @@ import type {
   FileVersionEntry,
   ImportRepositoryRequest,
   LogEntry,
+  MountedSnapshotInfo,
   Snapshot,
   SnapshotSummary,
   StorageTarget,
@@ -131,6 +132,15 @@ export const havenApi = {
   checkUpdates: () => rawInvoke<UpdateInfo>("check_updates"),
   installUpdate: () => rawInvoke<{ message: string; started: boolean }>("install_update"),
   exportDiagnostics: () => rawInvoke<Record<string, unknown>>("export_diagnostics"),
+  mountSnapshot: (job_id: string, snapshot_id: string, mount_point?: string) =>
+    rawInvoke<MountedSnapshotInfo>("mount_snapshot", {
+      job_id,
+      snapshot_id,
+      mount_point: mount_point || null,
+    }),
+  unmountSnapshot: (mount_point: string) =>
+    rawInvoke<boolean>("unmount_snapshot", { mount_point }),
+  listMounts: () => rawInvoke<MountedSnapshotInfo[]>("list_mounts"),
   setWindowTheme: async (dark: boolean) => {
     if (isTauriRuntime()) {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -474,11 +484,28 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
           "Dokumente & Projekte → NAS": [18_420_000_000, 4_120_000_000],
           "Fotos & RAW-Archiv → USB-Platte": [64_800_000_000, 41_200_000_000],
         },
+        daily_series: Array.from({ length: 30 }, (_, idx) => {
+          const d = new Date(Date.now() - (29 - idx) * 86_400_000);
+          const date = d.toISOString().slice(0, 10);
+          const orig = Math.round((58 + idx * 0.85) * 1_000_000_000);
+          const stored = Math.round((33 + idx * 0.42) * 1_000_000_000);
+          const tp = Math.round((145 + Math.sin(idx * 0.6) * 32 + idx * 0.9) * 1_000_000);
+          return {
+            date,
+            original_bytes: orig,
+            stored_bytes: stored,
+            avg_throughput_bps: tp,
+            avg_duration_ms: 28_000 + (idx % 5) * 6_500,
+            dedup_ratio_pct: Number((((orig - stored) / orig) * 100).toFixed(1)),
+            runs_ok: idx % 3 === 0 ? 2 : 1,
+            runs_failed: 0,
+          };
+        }),
       } as T;
     case "list_logs":
       return [
         { id: 3, timestamp: new Date(Date.now() - 3600_000 * 4).toISOString(), level: "info", job_id: "job-docs-nas", message: "Backup completed: 14,820 files (184 new chunks packed & encrypted)" },
-        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.3.6 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
+        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.4.0 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
         { id: 1, timestamp: new Date(Date.now() - 86400_000).toISOString(), level: "info", job_id: "job-photos-usb", message: "USB volume 'HAVEN_USB' detected — auto-backup started" },
       ] as T;
     case "get_settings":
@@ -495,14 +522,29 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
       return { imported_jobs: mockJobs.length } as T;
     case "check_updates":
       return {
-        current_version: "0.3.6",
-        latest_version: "0.3.6",
+        current_version: "0.4.0",
+        latest_version: "0.4.0",
         update_available: false,
         release_url: "https://github.com/TomateMozzarella/haven/releases",
         release_notes: "You are running the latest version of Haven.",
       } as T;
     case "export_diagnostics":
-      return { generated_at: new Date().toISOString(), version: "0.3.6", mode: "preview" } as T;
+      return { generated_at: new Date().toISOString(), version: "0.4.0", mode: "preview" } as T;
+    case "list_mounts":
+      return [] as T;
+    case "mount_snapshot": {
+      const p = params as { job_id: string; snapshot_id: string };
+      return {
+        snapshot_id: p.snapshot_id,
+        job_id: p.job_id,
+        job_name: "Preview Snapshot",
+        mount_point: "H:\\",
+        mounted_at: new Date().toISOString(),
+        backend_kind: "Windows Virtual Drive",
+      } as T;
+    }
+    case "unmount_snapshot":
+      return true as T;
     default:
       return null as T;
   }

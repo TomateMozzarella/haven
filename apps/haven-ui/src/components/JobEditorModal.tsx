@@ -45,6 +45,25 @@ function defaultTargetOf(kind: StorageTarget["kind"]): StorageTarget {
       password: "",
     };
   }
+  if (kind === "rclone") {
+    return {
+      kind: "rclone",
+      remote: "onedrive",
+      path: "Backups/Haven",
+      config_path: "",
+      binary_path: "",
+    };
+  }
+  if (kind === "azure_blob") {
+    return {
+      kind: "azure_blob",
+      account: "",
+      container: "haven-backups",
+      prefix: "",
+      sas_token: "",
+      shared_key: "",
+    };
+  }
   return {
     kind: "s3",
     endpoint: "https://s3.eu-central-1.amazonaws.com",
@@ -54,6 +73,8 @@ function defaultTargetOf(kind: StorageTarget["kind"]): StorageTarget {
     access_key_id: "",
     secret_access_key: "",
     force_path_style: false,
+    object_lock_mode: null,
+    object_lock_retain_days: null,
   };
 }
 
@@ -79,6 +100,16 @@ function createEmptyJob(): BackupJob {
     include_patterns: [],
     exclude_patterns: [],
     filter_presets: ["system_temp", "dev_caches"],
+    advanced_filters: {
+      max_file_size_bytes: null,
+      regex_exclude: [],
+      skip_hidden_files: false,
+      skip_system_files: false,
+      symlink_policy: "skip",
+    },
+    anomaly_detection_enabled: true,
+    anomaly_change_threshold_pct: 50,
+    append_only: false,
     performance: {
       max_bandwidth_kib_s: 0,
       bandwidth_window_enabled: false,
@@ -119,6 +150,10 @@ function shortTargetLabel(kind: StorageTarget["kind"], t: Dict): string {
       return "S3";
     case "web_dav":
       return "WebDAV";
+    case "rclone":
+      return "Rclone";
+    case "azure_blob":
+      return "Azure";
   }
 }
 
@@ -134,6 +169,10 @@ function targetSummary(target: StorageTarget, t: Dict): string {
       return target.bucket.trim() ? `s3://${target.bucket}` : "—";
     case "web_dav":
       return target.url.trim() || shortTargetLabel(target.kind, t);
+    case "rclone":
+      return target.remote.trim() ? `${target.remote}:${target.path}` : "rclone";
+    case "azure_blob":
+      return target.account.trim() ? `azure://${target.account}/${target.container}` : "Azure Blob";
   }
 }
 
@@ -166,21 +205,24 @@ function TargetFields({
 }) {
   return (
     <div className="space-y-3.5">
-      <TabPillGlide
-        layoutId={layoutId}
-        size="sm"
-        fullWidth
-        activeId={target.kind}
-        onChange={(kind) => onChange(defaultTargetOf(kind))}
-        reducedMotion={reducedMotion}
-        items={[
-          { id: "local", label: t.targetLocal },
-          { id: "smb", label: t.targetSmb },
-          { id: "sftp", label: t.targetSftp },
-          { id: "s3", label: t.targetS3 },
-          { id: "web_dav", label: t.targetWebDav },
-        ]}
-      />
+      <div className="overflow-x-auto pb-0.5">
+        <TabPillGlide
+          layoutId={layoutId}
+          size="sm"
+          activeId={target.kind}
+          onChange={(kind) => onChange(defaultTargetOf(kind))}
+          reducedMotion={reducedMotion}
+          items={[
+            { id: "local", label: t.targetLocal },
+            { id: "smb", label: t.targetSmb },
+            { id: "sftp", label: t.targetSftp },
+            { id: "s3", label: t.targetS3 },
+            { id: "web_dav", label: t.targetWebDav },
+            { id: "azure_blob", label: "Azure" },
+            { id: "rclone", label: "Rclone" },
+          ]}
+        />
+      </div>
 
       {target.kind === "local" && (
         <div className="space-y-3">
@@ -423,6 +465,41 @@ function TargetFields({
               reducedMotion={reducedMotion}
             />
           </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              S3 Object Lock
+            </label>
+            <select
+              value={target.object_lock_mode ?? ""}
+              onChange={(e) =>
+                onChange({ ...target, object_lock_mode: e.target.value || null })
+              }
+              className={inputCls}
+            >
+              <option value="">Off</option>
+              <option value="GOVERNANCE">GOVERNANCE</option>
+              <option value="COMPLIANCE">COMPLIANCE</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              Lock Retention (Days)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={3650}
+              disabled={!target.object_lock_mode}
+              value={target.object_lock_retain_days ?? 30}
+              onChange={(e) =>
+                onChange({
+                  ...target,
+                  object_lock_retain_days: Math.max(1, Number(e.target.value) || 30),
+                })
+              }
+              className={`${inputCls} disabled:opacity-45`}
+            />
+          </div>
         </div>
       )}
 
@@ -457,6 +534,117 @@ function TargetFields({
               type="password"
               value={target.password ?? ""}
               onChange={(e) => onChange({ ...target, password: e.target.value })}
+              className={inputCls}
+            />
+          </div>
+        </div>
+      )}
+
+      {target.kind === "azure_blob" && (
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              Storage Account
+            </label>
+            <input
+              value={target.account}
+              onChange={(e) => onChange({ ...target, account: e.target.value })}
+              placeholder="myhavenstorage"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              Container
+            </label>
+            <input
+              value={target.container}
+              onChange={(e) => onChange({ ...target, container: e.target.value })}
+              placeholder="haven-backups"
+              className={inputCls}
+            />
+          </div>
+          <div className="col-span-2">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              Prefix (optional)
+            </label>
+            <input
+              value={target.prefix}
+              onChange={(e) => onChange({ ...target, prefix: e.target.value })}
+              placeholder="pc-main"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              SAS Token (optional)
+            </label>
+            <input
+              type="password"
+              value={target.sas_token ?? ""}
+              onChange={(e) => onChange({ ...target, sas_token: e.target.value })}
+              placeholder="sv=2023-11-03&ss=b..."
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              Shared Key (optional)
+            </label>
+            <input
+              type="password"
+              value={target.shared_key ?? ""}
+              onChange={(e) => onChange({ ...target, shared_key: e.target.value })}
+              placeholder="Base64 Account Key"
+              className={inputCls}
+            />
+          </div>
+        </div>
+      )}
+
+      {target.kind === "rclone" && (
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              Rclone Remote (70+ Clouds)
+            </label>
+            <input
+              value={target.remote}
+              onChange={(e) => onChange({ ...target, remote: e.target.value })}
+              placeholder="onedrive / gdrive / dropbox"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              Remote Path
+            </label>
+            <input
+              value={target.path}
+              onChange={(e) => onChange({ ...target, path: e.target.value })}
+              placeholder="Backups/Haven"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              rclone.conf Path (optional)
+            </label>
+            <input
+              value={target.config_path ?? ""}
+              onChange={(e) => onChange({ ...target, config_path: e.target.value })}
+              placeholder="Default rclone config"
+              className={inputCls}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              rclone Binary (optional)
+            </label>
+            <input
+              value={target.binary_path ?? ""}
+              onChange={(e) => onChange({ ...target, binary_path: e.target.value })}
+              placeholder="rclone (on PATH)"
               className={inputCls}
             />
           </div>
@@ -1288,6 +1476,170 @@ export function JobEditorModal({
                     }
                     placeholder={"*.tmp\n**/Cache/**"}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900/80 px-3.5 py-2.5 font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
+                  />
+                </div>
+
+                {/* v0.4.0 Advanced Filters & Symlinks */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/70 dark:border-white/[0.07]">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                      Max File Size (MiB, 0 = unlimited)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={
+                        job.advanced_filters?.max_file_size_bytes
+                          ? Math.round(job.advanced_filters.max_file_size_bytes / (1024 * 1024))
+                          : 0
+                      }
+                      onChange={(e) => {
+                        const mib = Math.max(0, Number(e.target.value) || 0);
+                        setJob({
+                          ...job,
+                          advanced_filters: {
+                            regex_exclude: job.advanced_filters?.regex_exclude ?? [],
+                            skip_hidden_files: job.advanced_filters?.skip_hidden_files ?? false,
+                            skip_system_files: job.advanced_filters?.skip_system_files ?? false,
+                            symlink_policy: job.advanced_filters?.symlink_policy ?? "skip",
+                            max_file_size_bytes: mib > 0 ? mib * 1024 * 1024 : null,
+                          },
+                        });
+                      }}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                      Symlink Policy
+                    </label>
+                    <select
+                      value={job.advanced_filters?.symlink_policy ?? "skip"}
+                      onChange={(e) =>
+                        setJob({
+                          ...job,
+                          advanced_filters: {
+                            max_file_size_bytes: job.advanced_filters?.max_file_size_bytes ?? null,
+                            regex_exclude: job.advanced_filters?.regex_exclude ?? [],
+                            skip_hidden_files: job.advanced_filters?.skip_hidden_files ?? false,
+                            skip_system_files: job.advanced_filters?.skip_system_files ?? false,
+                            symlink_policy: e.target.value as "skip" | "store_link" | "follow",
+                          },
+                        })
+                      }
+                      className={inputCls}
+                    >
+                      <option value="skip">Skip symlinks</option>
+                      <option value="store_link">Store link target</option>
+                      <option value="follow">Follow symlinks</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                      Regex Exclude Patterns (one per line)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={(job.advanced_filters?.regex_exclude ?? []).join("\n")}
+                      onChange={(e) =>
+                        setJob({
+                          ...job,
+                          advanced_filters: {
+                            max_file_size_bytes: job.advanced_filters?.max_file_size_bytes ?? null,
+                            skip_hidden_files: job.advanced_filters?.skip_hidden_files ?? false,
+                            skip_system_files: job.advanced_filters?.skip_system_files ?? false,
+                            symlink_policy: job.advanced_filters?.symlink_policy ?? "skip",
+                            regex_exclude: e.target.value
+                              .split("\n")
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          },
+                        })
+                      }
+                      placeholder={"(?i)\\.bak\\d+$"}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900/80 px-3.5 py-2 font-mono text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/20"
+                    />
+                  </div>
+                  <ToggleSquash
+                    checked={job.advanced_filters?.skip_hidden_files ?? false}
+                    onChange={(v) =>
+                      setJob({
+                        ...job,
+                        advanced_filters: {
+                          max_file_size_bytes: job.advanced_filters?.max_file_size_bytes ?? null,
+                          regex_exclude: job.advanced_filters?.regex_exclude ?? [],
+                          skip_system_files: job.advanced_filters?.skip_system_files ?? false,
+                          symlink_policy: job.advanced_filters?.symlink_policy ?? "skip",
+                          skip_hidden_files: v,
+                        },
+                      })
+                    }
+                    label="Skip hidden files"
+                    reducedMotion={reducedMotion}
+                  />
+                  <ToggleSquash
+                    checked={job.advanced_filters?.skip_system_files ?? false}
+                    onChange={(v) =>
+                      setJob({
+                        ...job,
+                        advanced_filters: {
+                          max_file_size_bytes: job.advanced_filters?.max_file_size_bytes ?? null,
+                          regex_exclude: job.advanced_filters?.regex_exclude ?? [],
+                          skip_hidden_files: job.advanced_filters?.skip_hidden_files ?? false,
+                          symlink_policy: job.advanced_filters?.symlink_policy ?? "skip",
+                          skip_system_files: v,
+                        },
+                      })
+                    }
+                    label="Skip OS system files"
+                    reducedMotion={reducedMotion}
+                  />
+                </div>
+              </div>
+
+              {/* v0.4.0 Ransomware Early Warning & Immutable Append-Only */}
+              <div className={`${sectionCardCls} space-y-3.5`}>
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  <Shield className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                  Ransomware Guard & Immutability
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                  <ToggleSquash
+                    checked={job.anomaly_detection_enabled ?? true}
+                    onChange={(v) => setJob({ ...job, anomaly_detection_enabled: v })}
+                    label="Ransomware / Mass-Change Early Warning"
+                    description="Halts auto-prune & alerts if too many files change or encrypt."
+                    reducedMotion={reducedMotion}
+                  />
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                      Alert Threshold (% changed/deleted)
+                    </label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={100}
+                      value={job.anomaly_change_threshold_pct ?? 50}
+                      onChange={(e) =>
+                        setJob({
+                          ...job,
+                          anomaly_change_threshold_pct: Math.min(
+                            100,
+                            Math.max(10, Number(e.target.value) || 50)
+                          ),
+                        })
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+                <div className="border-t border-slate-200/70 pt-3 dark:border-white/[0.07]">
+                  <ToggleSquash
+                    checked={job.append_only ?? false}
+                    onChange={(v) => setJob({ ...job, append_only: v })}
+                    label="Immutable Append-Only Mode"
+                    description="Blocks snapshot deletion & pruning until explicitly unlocked."
+                    reducedMotion={reducedMotion}
                   />
                 </div>
               </div>

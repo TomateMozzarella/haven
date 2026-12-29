@@ -5,6 +5,19 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-29
+
+### Added
+- **Universal `rclone` Cloud Bridge (70+ Providers)** (`StorageTarget::Rclone`): Back up directly to OneDrive, Google Drive, Dropbox, Box, Mega, pCloud, GCS, FTP/FTPS, and any other rclone remote via `rclone rcat` / `cat` / `lsjson` / `deletefile` with zero idle daemon RAM overhead.
+- **Native Azure Blob Storage Backend** (`StorageTarget::AzureBlob`): Pure-Rust REST client supporting both **SAS Token** and **SharedKey HMAC-SHA256** authentication, paginated XML listing, and DPAPI/machine-key secret sealing.
+- **S3 Object Lock (`GOVERNANCE` & `COMPLIANCE`)**: Optional per-job `x-amz-object-lock-mode` and `x-amz-object-lock-retain-until-date` headers signed via AWS SigV4 on every PUT.
+- **Mountable Read-Only Snapshots**: One-click **Mount** / **Open** / **Unmount** in the Snapshots view (`MountSnapshot`, `UnmountSnapshot`, `ListMounts` IPC). Maps a read-only virtual drive letter (e.g., `H:\`) on Windows via `subst` or a read-only virtual folder on Linux — zero third-party kernel driver install required, with automatic cleanup on unmount and daemon exit.
+- **Ransomware / Mass-Change Early Warning & Immutable Append-Only Mode**:
+  - Compares each new snapshot against the previous snapshot (`anomaly.rs`) to detect mass modifications, deletions, or ransomware extensions (`.locked`, `.encrypted`, `.lockbit`, etc.), automatically **suspending auto-prune** (circuit breaker), marking the run as `Warning`, and firing alerts.
+  - Per-job **Immutable Append-Only** flag blocking `prune_repository` and `delete_snapshot` until explicitly unlocked.
+- **Advanced Filters & Metadata**: Max file size cap (`max_file_size_bytes`), **Regex** exclude rules (`regex` crate), skip hidden files (`FILE_ATTRIBUTE_HIDDEN` / Unix dotfiles), skip OS system files (`FILE_ATTRIBUTE_SYSTEM`), configurable **Symlink Policy** (`Skip` / `StoreLink` / `Follow`), and transparent **Excluded Files Preview** with matched rule reasons in `DryRunModal`.
+- **30-Day Time-Series Analytics Charts**: Added 30-day daily aggregation (`daily_series`) in `HavenDb::compute_stats()` and zero-dependency responsive SVG charts (**Storage Growth** + **Throughput & Duration**) in the Statistics view.
+
 ## [0.3.6] - 2026-12-29
 
 ### Changed

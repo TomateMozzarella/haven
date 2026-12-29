@@ -1,4 +1,6 @@
+pub mod azure;
 pub mod local;
+pub mod rclone;
 pub mod retry;
 pub mod s3;
 pub mod sftp;
@@ -12,7 +14,7 @@ use crate::error::Result;
 use crate::model::StorageTarget;
 use crate::platform::resolve_usb_target_path;
 
-/// Uniform async storage backend interface for Local/USB, SMB/NAS, SFTP, S3, and WebDAV targets.
+/// Uniform async storage backend interface for Local/USB, SMB/NAS, SFTP, S3, WebDAV, Azure Blob, and Rclone targets.
 #[async_trait]
 pub trait StorageBackend: Send + Sync {
     async fn put(&self, key: &str, data: Vec<u8>) -> Result<()>;
@@ -75,6 +77,8 @@ pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>>
             access_key_id,
             secret_access_key,
             force_path_style,
+            object_lock_mode,
+            object_lock_retain_days,
         } => Ok(Arc::new(retry::RetryingBackend::new(
             Arc::new(s3::S3Backend::new(
                 endpoint,
@@ -84,6 +88,8 @@ pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>>
                 access_key_id,
                 secret_access_key,
                 *force_path_style,
+                object_lock_mode.clone(),
+                *object_lock_retain_days,
             )?),
             3,
         ))),
@@ -96,6 +102,36 @@ pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>>
                 url,
                 username.clone(),
                 password.clone(),
+            )?),
+            3,
+        ))),
+        StorageTarget::Rclone {
+            remote,
+            path,
+            config_path,
+            binary_path,
+        } => Ok(Arc::new(retry::RetryingBackend::new(
+            Arc::new(rclone::RcloneBackend::new(
+                remote,
+                path,
+                config_path.clone(),
+                binary_path.clone(),
+            )?),
+            3,
+        ))),
+        StorageTarget::AzureBlob {
+            account,
+            container,
+            prefix,
+            sas_token,
+            shared_key,
+        } => Ok(Arc::new(retry::RetryingBackend::new(
+            Arc::new(azure::AzureBlobBackend::new(
+                account,
+                container,
+                prefix,
+                sas_token.clone(),
+                shared_key.clone(),
             )?),
             3,
         ))),

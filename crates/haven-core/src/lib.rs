@@ -1,3 +1,4 @@
+pub mod anomaly;
 pub mod chunker;
 pub mod crypto;
 pub mod db;
@@ -5,6 +6,7 @@ pub mod engine;
 pub mod error;
 pub mod filter;
 pub mod model;
+pub mod mount;
 pub mod pack;
 pub mod platform;
 pub mod secrets;

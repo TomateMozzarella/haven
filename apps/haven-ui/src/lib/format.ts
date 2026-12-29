@@ -57,6 +57,10 @@ export function targetLabel(kind: string, lang: "de" | "en" = "de"): string {
       return "S3 Cloud";
     case "web_dav":
       return "WebDAV";
+    case "rclone":
+      return "Rclone (70+ Clouds)";
+    case "azure_blob":
+      return "Azure Blob";
     default:
       return kind;
   }

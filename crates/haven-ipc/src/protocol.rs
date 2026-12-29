@@ -105,6 +105,16 @@ pub enum IpcRequest {
     CheckUpdates,
     InstallUpdate,
     ExportDiagnostics,
+    MountSnapshot {
+        job_id: String,
+        snapshot_id: String,
+        #[serde(default)]
+        mount_point: Option<String>,
+    },
+    UnmountSnapshot {
+        mount_point: String,
+    },
+    ListMounts,
     SubscribeEvents,
     Shutdown,
 }

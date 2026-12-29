@@ -20,8 +20,9 @@ use crate::error::{HavenError, Result};
 use crate::filter::PathFilter;
 use crate::model::{
     BackupJob, BackupMode, BackupProgress, CachedFileEntry, ConflictStrategy, DryRunBackupReport,
-    DryRunRestoreReport, FileEntry, FileVersionEntry, ImportRepositoryRequest, PruneReport,
-    RestoreRequest, RetentionPolicy, Snapshot, SnapshotSummary, VerifyReport,
+    DryRunRestoreReport, ExcludedFileSample, FileEntry, FileVersionEntry, ImportRepositoryRequest,
+    PruneReport, RestoreRequest, RetentionPolicy, Snapshot, SnapshotSummary, SymlinkPolicy,
+    VerifyReport,
 };
 use crate::pack::{pack_data_key, pack_index_key, ChunkLocation, ChunkStore, PackWriter};
 use crate::storage::{create_backend, StorageBackend};
@@ -241,6 +242,7 @@ struct DiscoveredFile {
     size: u64,
     modified_unix: i64,
     permissions: u32,
+    symlink_target: Option<String>,
 }
 
 /// Convenience wrapper for backups without cached metadata or chain history.
@@ -279,11 +281,14 @@ pub async fn run_backup_with_context(
 
     let backend = create_backend(&job.target)?;
     let master_key = open_or_init_repo(backend.as_ref(), job).await?;
-    let filter = PathFilter::build(
+    let filter = PathFilter::build_with_advanced(
         &job.include_patterns,
         &job.exclude_patterns,
         &job.filter_presets,
+        &job.advanced_filters,
     )?;
+    let symlink_policy = filter.symlink_policy();
+    let follow_links = symlink_policy == SymlinkPolicy::Follow;
 
     let (effective_mode, parent_snapshot_id, base_full_snapshot_id) =
         resolve_backup_chain(job, ctx.previous_snapshots);
@@ -328,10 +333,13 @@ pub async fn run_backup_with_context(
         source_roots.insert(root_label.clone(), src_path.to_string_lossy().to_string());
 
         if src_path.is_file() {
-            let rel_name = Path::new(&root_label);
-            if filter.should_include(rel_name) {
-                let meta = std::fs::metadata(&src_path)?;
-                let size = meta.len();
+            let meta = std::fs::metadata(&src_path)?;
+            let size = meta.len();
+            if filter.exclude_reason(&src_path, Some(size)).is_none()
+                && filter
+                    .exclude_reason(Path::new(&root_label), Some(size))
+                    .is_none()
+            {
                 total_bytes = total_bytes.saturating_add(size);
                 discovered.push(DiscoveredFile {
                     abs_path: vss.resolve_path(&src_path),
@@ -340,29 +348,50 @@ pub async fn run_backup_with_context(
                     size,
                     modified_unix: meta_mtime(&meta),
                     permissions: meta_mode(&meta),
+                    symlink_target: None,
                 });
             }
             _vss_guards.push(vss);
             continue;
         }
 
-        for entry in WalkDir::new(&src_path).follow_links(false).into_iter().flatten() {
+        for entry in WalkDir::new(&src_path)
+            .follow_links(follow_links)
+            .into_iter()
+            .flatten()
+        {
             let p = entry.path();
             let rel_path_obj = p.strip_prefix(&src_path).unwrap_or(p);
-            if !rel_path_obj.as_os_str().is_empty() && !filter.should_include(rel_path_obj) {
+            let is_symlink = entry.path_is_symlink();
+            if is_symlink && symlink_policy == SymlinkPolicy::Skip {
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
+            let is_dir = meta.is_dir() && !is_symlink;
+            let size = if is_dir || is_symlink { 0 } else { meta.len() };
+            if !rel_path_obj.as_os_str().is_empty()
+                && (filter.exclude_reason(p, (!is_dir).then_some(size)).is_some()
+                    || filter
+                        .exclude_reason(rel_path_obj, (!is_dir).then_some(size))
+                        .is_some())
+            {
+                continue;
+            }
             let rel = rel_path_obj.to_string_lossy().replace('\\', "/");
             let snap_path = if rel.is_empty() {
                 root_label.clone()
             } else {
                 format!("{root_label}/{rel}")
             };
-            let is_dir = meta.is_dir();
-            let size = if is_dir { 0 } else { meta.len() };
+            let symlink_target = if is_symlink && symlink_policy == SymlinkPolicy::StoreLink {
+                std::fs::read_link(p)
+                    .ok()
+                    .map(|t| t.to_string_lossy().to_string())
+            } else {
+                None
+            };
             total_bytes = total_bytes.saturating_add(size);
             discovered.push(DiscoveredFile {
                 abs_path: vss.resolve_path(p),
@@ -371,6 +400,7 @@ pub async fn run_backup_with_context(
                 size,
                 modified_unix: meta_mtime(&meta),
                 permissions: meta_mode(&meta),
+                symlink_target,
             });
         }
         _vss_guards.push(vss);
@@ -409,15 +439,16 @@ pub async fn run_backup_with_context(
     for item in discovered {
         control.check_point().await?;
 
-        if item.is_dir {
+        if item.is_dir || item.symlink_target.is_some() {
             entries.push(FileEntry {
                 path: item.rel_path,
-                is_dir: true,
+                is_dir: item.is_dir,
                 size: 0,
                 modified_unix: item.modified_unix,
                 permissions: item.permissions,
                 chunks: Vec::new(),
                 file_hash: None,
+                symlink_target: item.symlink_target,
             });
             files_done += 1;
             continue;
@@ -446,6 +477,7 @@ pub async fn run_backup_with_context(
                             permissions: item.permissions,
                             chunks: cached.chunks.clone(),
                             file_hash: Some(cached.file_hash.clone()),
+                            symlink_target: None,
                         });
                         if let Some(ref cb) = on_progress {
                             emit_progress(
@@ -572,6 +604,7 @@ pub async fn run_backup_with_context(
             permissions: item.permissions,
             chunks: chunk_hashes,
             file_hash: Some(file_hash),
+            symlink_target: None,
         });
 
         if let Some(ref cb) = on_progress {
@@ -783,11 +816,14 @@ pub async fn dry_run_backup(
     job: &BackupJob,
     file_cache: Option<&HashMap<String, CachedFileEntry>>,
 ) -> Result<DryRunBackupReport> {
-    let filter = PathFilter::build(
+    let filter = PathFilter::build_with_advanced(
         &job.include_patterns,
         &job.exclude_patterns,
         &job.filter_presets,
+        &job.advanced_filters,
     )?;
+    let symlink_policy = filter.symlink_policy();
+    let follow_links = symlink_policy == SymlinkPolicy::Follow;
     let use_fast_skip = job.backup_mode != BackupMode::Full;
 
     let mut total_files = 0u64;
@@ -797,6 +833,7 @@ pub async fn dry_run_backup(
     let mut estimated_read_bytes = 0u64;
     let mut excluded_count = 0u64;
     let mut sample_files = Vec::new();
+    let mut excluded_sample = Vec::new();
     let mut used_labels: HashSet<String> = HashSet::new();
 
     for (src_idx, src) in job.sources.iter().enumerate() {
@@ -806,12 +843,21 @@ pub async fn dry_run_backup(
         }
         let root_label = unique_root_label(&src_path, src_idx, &mut used_labels);
         if src_path.is_file() {
-            if !filter.should_include(Path::new(&root_label)) {
-                excluded_count += 1;
-                continue;
-            }
             let meta = std::fs::metadata(&src_path)?;
             let size = meta.len();
+            if let Some(reason) = filter
+                .exclude_reason(&src_path, Some(size))
+                .or_else(|| filter.exclude_reason(Path::new(&root_label), Some(size)))
+            {
+                excluded_count += 1;
+                if excluded_sample.len() < 80 {
+                    excluded_sample.push(ExcludedFileSample {
+                        path: root_label,
+                        reason,
+                    });
+                }
+                continue;
+            }
             let mtime = meta_mtime(&meta);
             total_files += 1;
             total_bytes = total_bytes.saturating_add(size);
@@ -831,22 +877,52 @@ pub async fn dry_run_backup(
             continue;
         }
 
-        for entry in WalkDir::new(&src_path).follow_links(false).into_iter().flatten() {
+        for entry in WalkDir::new(&src_path)
+            .follow_links(follow_links)
+            .into_iter()
+            .flatten()
+        {
             let p = entry.path();
             let rel_path_obj = p.strip_prefix(&src_path).unwrap_or(p);
-            if !rel_path_obj.as_os_str().is_empty() && !filter.should_include(rel_path_obj) {
+            let rel = rel_path_obj.to_string_lossy().replace('\\', "/");
+            let snap_path = if rel.is_empty() {
+                root_label.clone()
+            } else {
+                format!("{root_label}/{rel}")
+            };
+            if entry.path_is_symlink() && symlink_policy == SymlinkPolicy::Skip {
                 excluded_count += 1;
+                if excluded_sample.len() < 80 {
+                    excluded_sample.push(ExcludedFileSample {
+                        path: snap_path,
+                        reason: "Symlink (policy: skip)".into(),
+                    });
+                }
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if meta.is_dir() {
+            let is_dir = meta.is_dir();
+            let size = if is_dir { 0 } else { meta.len() };
+            if !rel_path_obj.as_os_str().is_empty() {
+                if let Some(reason) = filter
+                    .exclude_reason(p, (!is_dir).then_some(size))
+                    .or_else(|| filter.exclude_reason(rel_path_obj, (!is_dir).then_some(size)))
+                {
+                    excluded_count += 1;
+                    if excluded_sample.len() < 80 {
+                        excluded_sample.push(ExcludedFileSample {
+                            path: snap_path,
+                            reason,
+                        });
+                    }
+                    continue;
+                }
+            }
+            if is_dir {
                 continue;
             }
-            let rel = rel_path_obj.to_string_lossy().replace('\\', "/");
-            let snap_path = format!("{root_label}/{rel}");
-            let size = meta.len();
             let mtime = meta_mtime(&meta);
             total_files += 1;
             total_bytes = total_bytes.saturating_add(size);
@@ -874,6 +950,7 @@ pub async fn dry_run_backup(
         estimated_read_bytes,
         excluded_count,
         sample_files,
+        excluded_sample,
     })
 }
 
@@ -1240,6 +1317,11 @@ pub async fn verify_repository_sample(job: &BackupJob, sample_percent: u8) -> Re
 /// Apply chain-safe GFS retention pruning, garbage-collect unreferenced loose chunks & packfiles,
 /// and repack partially-dead packfiles (>50% dead entries).
 pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
+    if job.append_only {
+        return Err(HavenError::InvalidConfig(
+            "Repository is in immutable Append-Only mode — pruning is blocked to protect backup history.".into(),
+        ));
+    }
     let started = Instant::now();
     let backend = create_backend(&job.target)?;
     let master_key = open_or_init_repo(backend.as_ref(), job).await?;
@@ -1373,6 +1455,11 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
 
 /// Delete a single snapshot from the backend repository.
 pub async fn delete_snapshot(job: &BackupJob, snapshot_id: &str) -> Result<()> {
+    if job.append_only {
+        return Err(HavenError::InvalidConfig(
+            "Repository is in immutable Append-Only mode — deleting snapshots is blocked.".into(),
+        ));
+    }
     let backend = create_backend(&job.target)?;
     backend.delete(&snapshot_storage_key(snapshot_id)).await
 }
@@ -1731,6 +1818,7 @@ mod tests {
                 permissions: 0o644,
                 chunks: vec![hash],
                 file_hash: Some(blake3::hash(plain).to_hex().to_string()),
+                symlink_target: None,
             }],
         };
         let manifest = compress_chunk(&serde_json::to_vec(&snap).unwrap(), 3, false).unwrap();

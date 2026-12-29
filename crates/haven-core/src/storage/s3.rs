@@ -20,6 +20,8 @@ pub struct S3Backend {
     access_key: String,
     secret_key: String,
     force_path_style: bool,
+    object_lock_mode: Option<String>,
+    object_lock_retain_days: Option<u32>,
 }
 
 impl S3Backend {
@@ -32,6 +34,8 @@ impl S3Backend {
         access_key: impl Into<String>,
         secret_key: impl Into<String>,
         force_path_style: bool,
+        object_lock_mode: Option<String>,
+        object_lock_retain_days: Option<u32>,
     ) -> Result<Self> {
         let endpoint = endpoint.into().trim_end_matches('/').to_string();
         let bucket = bucket.into();
@@ -41,7 +45,7 @@ impl S3Backend {
             ));
         }
         let client = Client::builder()
-            .user_agent("Haven-Backup/0.1")
+            .user_agent(concat!("Haven-Backup/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| HavenError::Storage(format!("HTTP client init failed: {e}")))?;
         Ok(Self {
@@ -53,6 +57,10 @@ impl S3Backend {
             access_key: access_key.into(),
             secret_key: secret_key.into(),
             force_path_style,
+            object_lock_mode: object_lock_mode
+                .map(|m| m.trim().to_uppercase())
+                .filter(|m| m == "GOVERNANCE" || m == "COMPLIANCE"),
+            object_lock_retain_days: object_lock_retain_days.filter(|d| *d > 0),
         })
     }
 
@@ -111,10 +119,36 @@ impl S3Backend {
         let date_stamp = now.format("%Y%m%d").to_string();
 
         let payload_hash = hex::encode(Sha256::digest(&body));
-        let canonical_headers = format!(
-            "host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-        );
-        let signed_headers = "host;x-amz-content-sha256;x-amz-date";
+        let mut extra_headers: Vec<(String, String)> = Vec::new();
+        if method == Method::PUT {
+            if let (Some(ref mode), Some(days)) =
+                (&self.object_lock_mode, self.object_lock_retain_days)
+            {
+                let retain_until = (now + chrono::Duration::days(i64::from(days)))
+                    .format("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string();
+                extra_headers.push(("x-amz-object-lock-mode".into(), mode.clone()));
+                extra_headers.push(("x-amz-object-lock-retain-until-date".into(), retain_until));
+            }
+        }
+
+        let mut header_pairs: Vec<(String, String)> = vec![
+            ("host".into(), host.clone()),
+            ("x-amz-content-sha256".into(), payload_hash.clone()),
+            ("x-amz-date".into(), amz_date.clone()),
+        ];
+        header_pairs.extend(extra_headers.clone());
+        header_pairs.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let canonical_headers = header_pairs
+            .iter()
+            .map(|(k, v)| format!("{k}:{v}\n"))
+            .collect::<String>();
+        let signed_headers = header_pairs
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>()
+            .join(";");
 
         let canonical_request = format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
@@ -142,14 +176,17 @@ impl S3Backend {
             self.access_key
         );
 
-        let req = self
+        let mut req = self
             .client
             .request(method, &full_url)
             .header("Host", &host)
             .header("x-amz-date", &amz_date)
             .header("x-amz-content-sha256", &payload_hash)
-            .header("Authorization", auth_header)
-            .body(body);
+            .header("Authorization", auth_header);
+        for (k, v) in extra_headers {
+            req = req.header(k, v);
+        }
+        let req = req.body(body);
 
         req.send()
             .await

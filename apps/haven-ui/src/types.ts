@@ -4,6 +4,16 @@ export type PostBackupAction = "none" | "sleep" | "shutdown";
 export type RunStatus = "running" | "paused" | "success" | "warning" | "failed" | "cancelled";
 export type ConflictStrategy = "overwrite" | "skip" | "rename";
 
+export type SymlinkPolicy = "skip" | "store_link" | "follow";
+
+export interface AdvancedFilterConfig {
+  max_file_size_bytes?: number | null;
+  regex_exclude: string[];
+  skip_hidden_files: boolean;
+  skip_system_files: boolean;
+  symlink_policy: SymlinkPolicy;
+}
+
 export type StorageTarget =
   | {
       kind: "local";
@@ -36,12 +46,29 @@ export type StorageTarget =
       access_key_id: string;
       secret_access_key: string;
       force_path_style: boolean;
+      object_lock_mode?: string | null;
+      object_lock_retain_days?: number | null;
     }
   | {
       kind: "web_dav";
       url: string;
       username?: string | null;
       password?: string | null;
+    }
+  | {
+      kind: "rclone";
+      remote: string;
+      path: string;
+      config_path?: string | null;
+      binary_path?: string | null;
+    }
+  | {
+      kind: "azure_blob";
+      account: string;
+      container: string;
+      prefix: string;
+      sas_token?: string | null;
+      shared_key?: string | null;
     };
 
 export type Schedule =
@@ -101,6 +128,10 @@ export interface BackupJob {
   include_patterns: string[];
   exclude_patterns: string[];
   filter_presets: string[];
+  advanced_filters?: AdvancedFilterConfig;
+  anomaly_detection_enabled?: boolean;
+  anomaly_change_threshold_pct?: number;
+  append_only?: boolean;
   performance: PerformanceConfig;
   hooks: HookConfig;
   created_at: string;
@@ -117,6 +148,7 @@ export interface FileEntry {
   permissions: number;
   chunks: string[];
   file_hash?: string | null;
+  symlink_target?: string | null;
 }
 
 export interface SnapshotSummary {
@@ -160,6 +192,11 @@ export interface FileVersionEntry {
   file_hash?: string | null;
 }
 
+export interface ExcludedFileSample {
+  path: string;
+  reason: string;
+}
+
 export interface DryRunBackupReport {
   total_files: number;
   files_to_upload: number;
@@ -168,6 +205,7 @@ export interface DryRunBackupReport {
   estimated_read_bytes: number;
   excluded_count: number;
   sample_files: string[];
+  excluded_sample?: ExcludedFileSample[];
 }
 
 export interface DryRunRestoreReport {
@@ -236,6 +274,26 @@ export interface DaemonStatusInfo {
   update_info?: UpdateInfo | null;
 }
 
+export interface DailyMetricPoint {
+  date: string;
+  original_bytes: number;
+  stored_bytes: number;
+  avg_throughput_bps: number;
+  avg_duration_ms: number;
+  dedup_ratio_pct: number;
+  runs_ok: number;
+  runs_failed: number;
+}
+
+export interface MountedSnapshotInfo {
+  snapshot_id: string;
+  job_id: string;
+  job_name: string;
+  mount_point: string;
+  mounted_at: string;
+  backend_kind: string;
+}
+
 export interface DashboardStats {
   total_jobs: number;
   active_jobs: number;
@@ -250,6 +308,7 @@ export interface DashboardStats {
   avg_throughput_bps: number;
   recent_runs: RunRecord[];
   storage_by_job: Record<string, [number, number]>;
+  daily_series?: DailyMetricPoint[];
 }
 
 export interface LogEntry {
