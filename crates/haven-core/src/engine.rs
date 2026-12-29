@@ -335,10 +335,9 @@ pub async fn run_backup_with_context(
         if src_path.is_file() {
             let meta = std::fs::metadata(&src_path)?;
             let size = meta.len();
-            if filter.exclude_reason(&src_path, Some(size)).is_none()
-                && filter
-                    .exclude_reason(Path::new(&root_label), Some(size))
-                    .is_none()
+            if filter
+                .exclude_reason_for(&src_path, Path::new(&root_label), Some(size))
+                .is_none()
             {
                 total_bytes = total_bytes.saturating_add(size);
                 discovered.push(DiscoveredFile {
@@ -372,10 +371,9 @@ pub async fn run_backup_with_context(
             let is_dir = meta.is_dir() && !is_symlink;
             let size = if is_dir || is_symlink { 0 } else { meta.len() };
             if !rel_path_obj.as_os_str().is_empty()
-                && (filter.exclude_reason(p, (!is_dir).then_some(size)).is_some()
-                    || filter
-                        .exclude_reason(rel_path_obj, (!is_dir).then_some(size))
-                        .is_some())
+                && filter
+                    .exclude_reason_for(p, rel_path_obj, (!is_dir).then_some(size))
+                    .is_some()
             {
                 continue;
             }
@@ -845,9 +843,8 @@ pub async fn dry_run_backup(
         if src_path.is_file() {
             let meta = std::fs::metadata(&src_path)?;
             let size = meta.len();
-            if let Some(reason) = filter
-                .exclude_reason(&src_path, Some(size))
-                .or_else(|| filter.exclude_reason(Path::new(&root_label), Some(size)))
+            if let Some(reason) =
+                filter.exclude_reason_for(&src_path, Path::new(&root_label), Some(size))
             {
                 excluded_count += 1;
                 if excluded_sample.len() < 80 {
@@ -906,9 +903,8 @@ pub async fn dry_run_backup(
             let is_dir = meta.is_dir();
             let size = if is_dir { 0 } else { meta.len() };
             if !rel_path_obj.as_os_str().is_empty() {
-                if let Some(reason) = filter
-                    .exclude_reason(p, (!is_dir).then_some(size))
-                    .or_else(|| filter.exclude_reason(rel_path_obj, (!is_dir).then_some(size)))
+                if let Some(reason) =
+                    filter.exclude_reason_for(p, rel_path_obj, (!is_dir).then_some(size))
                 {
                     excluded_count += 1;
                     if excluded_sample.len() < 80 {

@@ -147,14 +147,27 @@ impl PathFilter {
         self.exclude_reason(path, None).is_none()
     }
 
-    /// Returns `Some(reason)` when a path should be excluded, or `None` when included.
-    pub fn exclude_reason(&self, path: &Path, file_size: Option<u64>) -> Option<String> {
-        let normalized = path.to_string_lossy().replace('\\', "/");
+    /// Convenience helper when only a relative path is available.
+    pub fn exclude_reason(&self, rel_path: &Path, file_size: Option<u64>) -> Option<String> {
+        self.exclude_reason_for(rel_path, rel_path, file_size)
+    }
 
-        if self.skip_hidden_files && is_hidden_path(path) {
+    /// Returns `Some(reason)` when a path should be excluded, or `None` when included.
+    /// OS attributes (`HIDDEN`/`SYSTEM`) are inspected on `abs_path`, while glob/regex/include
+    /// rules are matched strictly against `rel_path` (so parent directories like `Temp` outside
+    /// the backup source root never accidentally exclude the entire source).
+    pub fn exclude_reason_for(
+        &self,
+        abs_path: &Path,
+        rel_path: &Path,
+        file_size: Option<u64>,
+    ) -> Option<String> {
+        let normalized = rel_path.to_string_lossy().replace('\\', "/");
+
+        if self.skip_hidden_files && is_hidden_path(abs_path, rel_path) {
             return Some("Hidden file".into());
         }
-        if self.skip_system_files && is_system_path(path) {
+        if self.skip_system_files && is_system_path(abs_path) {
             return Some("System file".into());
         }
         if let (Some(limit), Some(sz)) = (self.max_file_size_bytes, file_size) {
@@ -179,18 +192,23 @@ impl PathFilter {
     }
 }
 
-fn is_hidden_path(path: &Path) -> bool {
+fn is_hidden_path(abs_path: &Path, rel_path: &Path) -> bool {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if let Ok(meta) = std::fs::symlink_metadata(abs_path) {
             if (meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0 {
                 return true;
             }
         }
     }
-    path.file_name()
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = abs_path;
+    }
+    rel_path
+        .file_name()
         .and_then(|n| n.to_str())
         .map(|s| s.starts_with('.') && s != "." && s != "..")
         .unwrap_or(false)
