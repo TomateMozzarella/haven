@@ -724,6 +724,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             }))
         }
         IpcRequest::Shutdown => {
+            state.shutdown.notify_one();
             state.shutdown.notify_waiters();
             IpcResponse::success(true)
         }
@@ -919,5 +920,5 @@ async fn main() -> Result<()> {
     }
 
     cleanup_stale_socket();
-    Ok(())
+    std::process::exit(0);
 }

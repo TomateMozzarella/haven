@@ -2,7 +2,9 @@ import React, { useState } from "react";
 import {
   Bell,
   Download,
-  FileDown,
+  Eye,
+  EyeOff,
+  FileJson,
   FolderOpen,
   RefreshCw,
   Shield,
@@ -74,6 +76,7 @@ export function SettingsView({
 }) {
   const [category, setCategory] = useState<SettingsCategory>("general");
   const [notifTab, setNotifTab] = useState<NotifChannelTab>("desktop");
+  const [showExportPass, setShowExportPass] = useState(false);
 
   const isDe = lang === "de";
 
@@ -95,7 +98,7 @@ export function SettingsView({
         </h1>
         <TabPillGlide
           layoutId="settings-category-tabs"
-          size="md"
+          size="lg"
           activeId={category}
           onChange={setCategory}
           reducedMotion={reducedMotion}
@@ -120,11 +123,11 @@ export function SettingsView({
         />
       </div>
 
-      {/* CATEGORY 1: GENERAL (Split into Appearance + Daemon & Autostart + Background Daemon + Updates) */}
+      {/* CATEGORY 1: GENERAL (Synvero 3-Card Layout: Appearance + Startup & Background Daemon + Updates) */}
       {category === "general" && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Appearance Card */}
+            {/* Top Left: Appearance Card */}
             <section className="glass-card rounded-2xl p-5 space-y-4">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 {t.settingsAppearanceTitle}
@@ -141,8 +144,8 @@ export function SettingsView({
                   onChange={(code) => void onUpdateSetting("language", code)}
                   reducedMotion={reducedMotion}
                   items={[
-                    { id: "de", label: "Deutsch" },
                     { id: "en", label: "English" },
+                    { id: "de", label: "Deutsch" },
                   ]}
                 />
               </div>
@@ -165,7 +168,7 @@ export function SettingsView({
                 />
               </div>
 
-              <div className="border-t border-[var(--haven-border)] pt-3.5">
+              <div className="border-t border-slate-200/70 pt-3.5 dark:border-white/[0.07]">
                 <ToggleSquash
                   checked={settings.reduced_motion}
                   onChange={(v) => void onUpdateSetting("reduced_motion", v)}
@@ -176,50 +179,54 @@ export function SettingsView({
               </div>
             </section>
 
-            {/* Daemon & Autostart Card */}
-            <section className="glass-card rounded-2xl p-5 flex flex-col justify-between space-y-4">
-              <div className="space-y-4">
+            {/* Top Right: Startup & Background Daemon Card (merged) */}
+            <section className="glass-card rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  {t.settingsDaemonAutostartTitle}
+                  {isDe ? "Start & Hintergrund-Daemon" : "Startup & Background Daemon"}
                 </h2>
+                {daemonStatus ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600/12 px-3 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    <span className="h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+                    {isDe ? "Läuft" : "Running"} · {formatBytes(daemonStatus.memory_bytes)}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-500/12 px-3 py-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+                    <span className="h-2 w-2 rounded-full bg-slate-400" />
+                    {isDe ? "Gestoppt" : "Stopped"}
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-4 pt-1">
                 <ToggleSquash
-                  checked={settings.autostart_daemon}
-                  onChange={(v) => void onUpdateSetting("autostart_daemon", v)}
-                  label={t.autostartDaemon}
+                  checked={settings.run_background_daemon ?? true}
+                  onChange={(v) => void onUpdateSetting("run_background_daemon", v)}
+                  label={
+                    isDe
+                      ? "Eigenständigen Hintergrund-Daemon ausführen"
+                      : "Run standalone background daemon"
+                  }
+                  description={
+                    isDe
+                      ? "Führt Zeitpläne & Tray im Hintergrund aus, auch wenn die UI geschlossen ist."
+                      : "Runs schedules & tray in the background while the UI is closed."
+                  }
                   reducedMotion={reducedMotion}
                 />
-                <div className="glass-surface rounded-xl px-4 py-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  {t.autostartDaemonDesc}
+                <div className="border-t border-slate-200/70 pt-3.5 dark:border-white/[0.07]">
+                  <ToggleSquash
+                    checked={settings.autostart_daemon}
+                    onChange={(v) => void onUpdateSetting("autostart_daemon", v)}
+                    label={isDe ? "Beim Windows-/Systemstart starten" : "Start on Windows/OS login"}
+                    reducedMotion={reducedMotion}
+                  />
                 </div>
               </div>
             </section>
           </div>
 
-          {/* Background Daemon Status Card */}
-          <section className="glass-card rounded-2xl p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                {t.daemonStatusTitle}
-              </h2>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600/12 px-3 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                <span className="h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
-                {t.daemonRunning}
-                {daemonStatus ? ` (${formatBytes(daemonStatus.memory_bytes)})` : ""}
-              </span>
-            </div>
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              {t.kpiDaemonUptime}:{" "}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {daemonStatus ? formatUptime(daemonStatus.uptime_seconds) : "—"}
-              </strong>{" "}
-              · {t.platform}:{" "}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {daemonStatus?.platform ?? "—"}
-              </strong>
-            </p>
-          </section>
-
-          {/* Updates Card */}
+          {/* Bottom Full-Width: Updates Card */}
           <section className="glass-card rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -227,10 +234,11 @@ export function SettingsView({
               </h2>
               <ButtonToProgress
                 state={checkBtnState}
+                variant="secondary"
                 idleLabel={t.checkUpdates}
                 runningLabel={t.checkingGithub}
                 doneLabel={t.checked}
-                icon={<RefreshCw className="h-4 w-4" />}
+                icon={<RefreshCw className="h-4 w-4 text-sky-600 dark:text-sky-400" />}
                 onClick={() => void onCheckUpdates()}
                 reducedMotion={reducedMotion}
               />
@@ -242,17 +250,11 @@ export function SettingsView({
               description={t.autoCheckUpdatesDesc}
               reducedMotion={reducedMotion}
             />
-            <div className="glass-surface rounded-xl px-4 py-2.5 text-sm text-slate-600 dark:text-slate-300">
-              {t.installedVersion}:{" "}
-              <strong className="text-slate-900 dark:text-slate-100">
-                v{daemonStatus?.version ?? "0.3.5"}
-              </strong>
-            </div>
           </section>
         </div>
       )}
 
-      {/* CATEGORY 2: NOTIFICATIONS (Exact Synvero layout: Events left + Desktop/ntfy/Gotify/Webhook/Email right) */}
+      {/* CATEGORY 2: NOTIFICATIONS (Exact Synvero layout: Events left + subtle 5-tab channels right) */}
       {category === "notifications" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Left Column: NOTIFY ME ON (Events only) */}
@@ -301,6 +303,7 @@ export function SettingsView({
               <TabPillGlide
                 layoutId="notif-channel-tabs"
                 size="md"
+                variant="subtle"
                 activeId={notifTab}
                 onChange={setNotifTab}
                 reducedMotion={reducedMotion}
@@ -543,17 +546,25 @@ export function SettingsView({
             </div>
           </div>
 
-          <div>
+          <div className="relative">
             <input
-              type="password"
+              type={showExportPass ? "text" : "password"}
               value={exportPassphrase}
               onChange={(e) => onExportPassphraseChange(e.target.value)}
               placeholder={t.exportPassPlaceholder}
-              className={inputCls}
+              className={`${inputCls} pr-10`}
             />
+            <button
+              type="button"
+              onClick={() => setShowExportPass((v) => !v)}
+              aria-label={showExportPass ? "Hide password" : "Show password"}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer"
+            >
+              {showExportPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
           </div>
 
-          <div className="flex flex-wrap gap-3 pt-2 border-t border-[var(--haven-border)]">
+          <div className="flex flex-wrap gap-3 pt-2 border-t border-slate-200/70 dark:border-white/[0.07]">
             <button
               type="button"
               disabled={!exportIncludeJobs && !exportIncludeSettings}
@@ -610,19 +621,19 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={() => void onExportDiagnostics()}
-                  className={secondaryBtnCls}
+                  className={primaryBtnCls}
                 >
-                  <FileDown className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                  <FileJson className="h-4 w-4" />
                   {t.exportDiagnostics}
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[var(--haven-border)]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-slate-200/70 pt-4 dark:border-white/[0.07]">
               <div className="glass-surface rounded-xl p-3.5">
                 <div className="text-xs text-slate-500 dark:text-slate-400">{t.installedVersion}</div>
                 <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  v{daemonStatus?.version ?? "0.3.5"}
+                  v{daemonStatus?.version ?? "0.3.6"}
                 </div>
               </div>
               <div className="glass-surface rounded-xl p-3.5">
@@ -660,35 +671,37 @@ export function SettingsView({
                 {t.refresh}
               </button>
             </div>
-            {logs.length === 0 ? (
-              <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                {t.emptyLogsTitle}
-              </p>
-            ) : (
-              <div className="thin-scroll max-h-[340px] overflow-y-auto divide-y divide-[var(--haven-border)] font-mono text-xs">
-                {logs.slice(0, 60).map((entry) => (
-                  <div key={entry.id} className="flex items-start gap-3 py-2">
-                    <span className="shrink-0 text-slate-500 dark:text-slate-400">
-                      {formatDateTime(entry.timestamp, lang)}
-                    </span>
-                    <span
-                      className={`shrink-0 uppercase text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                        entry.level === "error"
-                          ? "bg-rose-600/12 text-rose-600 dark:text-rose-400"
-                          : entry.level === "warn"
-                            ? "bg-amber-600/12 text-amber-600 dark:text-amber-400"
-                            : "bg-sky-600/12 text-sky-600 dark:text-sky-400"
-                      }`}
-                    >
-                      {entry.level}
-                    </span>
-                    <span className="text-slate-900 dark:text-slate-100 break-words">
-                      {entry.message}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+            <div className="rounded-xl border border-slate-200/70 bg-slate-50/70 dark:border-white/[0.07] dark:bg-white/[0.025] px-3.5 py-2">
+              {logs.length === 0 ? (
+                <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                  {t.emptyLogsTitle}
+                </p>
+              ) : (
+                <div className="thin-scroll max-h-[340px] overflow-y-auto divide-y divide-slate-200/60 dark:divide-white/[0.06] font-mono text-xs">
+                  {logs.slice(0, 60).map((entry) => (
+                    <div key={entry.id} className="flex items-start gap-3 py-2">
+                      <span className="shrink-0 text-slate-500 dark:text-slate-400">
+                        {formatDateTime(entry.timestamp, lang)}
+                      </span>
+                      <span
+                        className={`shrink-0 uppercase text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          entry.level === "error"
+                            ? "bg-rose-600/12 text-rose-600 dark:text-rose-400"
+                            : entry.level === "warn"
+                              ? "bg-amber-600/12 text-amber-600 dark:text-amber-400"
+                              : "bg-sky-600/12 text-sky-600 dark:text-sky-400"
+                        }`}
+                      >
+                        {entry.level}
+                      </span>
+                      <span className="text-slate-900 dark:text-slate-100 break-words">
+                        {entry.message}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         </div>
       )}

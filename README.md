@@ -42,13 +42,13 @@ Most backup tools force an uncomfortable trade-off: open-source tools often run 
 - **Installer & Portable Edition**: Install cleanly with the branded Windows 11 Inno Setup wizard or run **Haven Portable** from any folder/USB drive with zero Registry or `%APPDATA%` changes.
 - **Zero-Blocker Multi-GB Performance**: Bounded-RAM streaming **FastCDC** + parallel **rayon** workers + **16 MiB packfile bundling** + SQLite `mtime + size` **fast-skip cache**.
 - **True Disaster Recovery & Acronis-Class Restore**: Re-attach an existing repository on a new PC in seconds, browse snapshots in a **collapsible folder tree**, inspect every **file version timeline**, preview **dry-runs**, and restore directly to the **original location** with preserved timestamps and permissions.
-- **Minimalist Frosted Glass UI**: Calm glass-blue & matte anthracite design in **System / Light / Dark** modes with bilingual **English & German** support, native OS folder/file pickers, and a First-Run Setup Assistant.
+- **Calm Frosted Liquid Glass UI**: Windows 11-tuned Sky-Blue (`#0284c7`) & matte anthracite design with native DWM titlebar matching, circular View-Transition theme wipe (**System / Light / Dark**), hover-expanding **ToastStack**, bilingual **English & German** support, and native OS folder/file pickers.
 
 ---
 
 ## Screenshots
 
-| Dark Mode (Anthracite & Glass-Blue) | Light Mode |
+| Dark Mode (Anthracite & Sky-Blue) | Light Mode |
 |---|---|
 | <img src="docs/assets/haven-dashboard-dark.png" alt="Haven Dark Mode" width="440" /> | <img src="docs/assets/haven-dashboard-light.png" alt="Haven Light Mode" width="440" /> |
 
@@ -63,7 +63,7 @@ Most backup tools force an uncomfortable trade-off: open-source tools often run 
 | **Zero-Knowledge & Credential Security** | Client-side **AES-256-GCM** or **XChaCha20-Poly1305** with **Argon2id** and `ZeroizeOnDrop`. Local secrets sealed via **Windows DPAPI** (`CryptProtectData`) or machine-bound **XChaCha20-Poly1305**. |
 | **Storage Targets & Resilience** | **Local / USB Drives** (volume-label/serial auto-trigger), **SMB / NAS**, **persistent pure-Rust SFTP** (password & SSH key), **S3-Compatible Cloud** (paginated `ListObjectsV2` + SigV4), **WebDAV**, and exponential-backoff retries. |
 | **Disaster Recovery & Restore UX** | **Import Existing Repository**, backup/restore **Dry-Run Previews**, **hierarchical folder tree**, **File Version Timeline**, and **1-click restore to original location** (`mtime` & Unix permissions preserved). |
-| **Power, Maintenance & Alerts** | Native Win32 **battery detection**, metered-network pause, low CPU/I/O priority, **post-backup Sleep/Shutdown**, **time-window bandwidth limits**, **auto-prune**, **sample bit-rot verification**, **SMTP email**, **Webhooks**, **ntfy**, and **SHA-256 verified 1-click updates**. |
+| **Power, Maintenance & Alerts** | Native Win32 **battery detection**, metered-network pause, low CPU/I/O priority, **post-backup Sleep/Shutdown**, **time-window bandwidth limits**, **auto-prune**, **sample bit-rot verification**, **Desktop**, **ntfy**, **Gotify**, **Webhooks**, **SMTP email**, selective encrypted **Backup & Import**, **Diagnostics & Logs**, and **SHA-256 verified 1-click updates** with automatic UI relaunch. |
 
 ---
 

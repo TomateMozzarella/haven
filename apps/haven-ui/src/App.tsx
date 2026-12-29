@@ -8,7 +8,6 @@ import {
   Download,
   Edit3,
   Eye,
-  FileText,
   FolderArchive,
   HardDrive,
   HelpCircle,
@@ -78,7 +77,7 @@ import { ImportRepoModal } from "./components/ImportRepoModal";
 import { DryRunModal } from "./components/DryRunModal";
 import { SettingsView } from "./components/SettingsView";
 
-type NavTab = "overview" | "jobs" | "snapshots" | "stats" | "logs" | "settings";
+type NavTab = "overview" | "jobs" | "snapshots" | "stats" | "settings";
 
 export function App() {
   const [nav, setNav] = useState<NavTab>("overview");
@@ -94,7 +93,6 @@ export function App() {
   const [btnStates, setBtnStates] = useState<Record<string, ProgressButtonState>>({});
 
   const [jobQuery, setJobQuery] = useState("");
-  const [logQuery, setLogQuery] = useState("");
   const [fileQuery, setFileQuery] = useState("");
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingJob, setEditingJob] = useState<BackupJob | null>(null);
@@ -120,6 +118,7 @@ export function App() {
   const [installBtnState, setInstallBtnState] = useState<ProgressButtonState>("idle");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const windowShownRef = useRef(false);
+  const daemonBootedRef = useRef(false);
 
   const lang: Lang = settings?.language === "en" ? "en" : "de";
   const t = useMemo(() => getDict(lang), [lang]);
@@ -139,7 +138,10 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      await havenApi.ensureDaemon();
+      if (!daemonBootedRef.current) {
+        daemonBootedRef.current = true;
+        await havenApi.ensureDaemon();
+      }
       const [st, jb, sn, dash, lg, cfg] = await Promise.all([
         havenApi.status(),
         havenApi.listJobs(),
@@ -156,6 +158,7 @@ export function App() {
       setSettings(cfg);
       if (st.update_info) setUpdateInfo(st.update_info);
     } catch (e) {
+      setDaemonStatus(null);
       notify(e instanceof Error ? e.message : "Daemon unavailable", "err");
     } finally {
       setLoading(false);
@@ -171,7 +174,9 @@ export function App() {
           setDaemonStatus(st);
           if (st.update_info) setUpdateInfo(st.update_info);
         })
-        .catch(() => {});
+        .catch(() => {
+          setDaemonStatus(null);
+        });
     }, 8000);
     return () => clearInterval(timer);
   }, [refreshAll]);
@@ -456,23 +461,11 @@ export function App() {
     [jobs, jobQuery]
   );
 
-  const filteredLogs = useMemo(
-    () =>
-      logs.filter(
-        (l) =>
-          !logQuery ||
-          l.message.toLowerCase().includes(logQuery.toLowerCase()) ||
-          l.level.toLowerCase().includes(logQuery.toLowerCase())
-      ),
-    [logs, logQuery]
-  );
-
   const navItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: "overview", label: t.navOverview, icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: "jobs", label: t.navJobs, icon: <HardDrive className="h-4 w-4" />, badge: jobs.length },
     { id: "snapshots", label: t.navSnapshots, icon: <Archive className="h-4 w-4" /> },
     { id: "stats", label: t.navStats, icon: <BarChart3 className="h-4 w-4" /> },
-    { id: "logs", label: t.navLogs, icon: <FileText className="h-4 w-4" /> },
     { id: "settings", label: t.navSettings, icon: <SettingsIcon className="h-4 w-4" /> },
   ];
 
@@ -596,11 +589,21 @@ export function App() {
             className="glass-surface flex h-10 w-full items-center justify-between rounded-xl px-3.5 text-xs hover:border-sky-600/40 transition cursor-pointer"
           >
             <span className="inline-flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
-              <span className="h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  daemonStatus
+                    ? "bg-emerald-600 dark:bg-emerald-400"
+                    : "bg-slate-400 dark:bg-slate-500"
+                }`}
+              />
               Daemon
             </span>
             <span className="text-slate-500 dark:text-slate-400 tabular-nums">
-              {daemonStatus ? formatBytes(daemonStatus.memory_bytes) : t.daemonConnected}
+              {daemonStatus
+                ? formatBytes(daemonStatus.memory_bytes)
+                : lang === "de"
+                  ? "Gestoppt"
+                  : "Stopped"}
             </span>
           </button>
 
@@ -715,23 +718,6 @@ export function App() {
                   >
                     <Plus className="h-4 w-4" />
                     {t.newBackup}
-                  </button>
-                </div>
-              )}
-              {nav === "logs" && (
-                <div className="flex items-center gap-2">
-                  <SearchExpand
-                    value={logQuery}
-                    onChange={setLogQuery}
-                    placeholder={t.searchLogs}
-                    reducedMotion={reducedMotion}
-                  />
-                  <button
-                    type="button"
-                    onClick={handleExportDiagnostics}
-                    className="glass-surface inline-flex h-10 items-center rounded-xl px-4 text-sm font-medium text-slate-900 dark:text-slate-100 hover:border-sky-600/40 transition cursor-pointer"
-                  >
-                    {t.exportDiagnostics}
                   </button>
                 </div>
               )}
@@ -1246,41 +1232,6 @@ export function App() {
                   </div>
                 );
               })}
-            </section>
-            ))}
-
-          {nav === "logs" &&
-            (filteredLogs.length === 0 ? (
-              <section className="glass-card rounded-2xl p-10 text-center flex flex-col items-center justify-center space-y-3">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]">
-                  <FileText className="h-6 w-6" />
-                </div>
-                <h2 className="text-base font-semibold">{t.emptyLogsTitle}</h2>
-                <p className="max-w-md text-xs text-[var(--haven-muted)]">{t.emptyLogsDesc}</p>
-              </section>
-            ) : (
-            <section className="glass-card rounded-2xl p-5">
-              <div className="thin-scroll max-h-[540px] overflow-y-auto divide-y divide-[var(--haven-border)] font-mono text-xs">
-                {filteredLogs.map((entry) => (
-                  <div key={entry.id} className="flex items-start gap-3 py-2.5">
-                    <span className="shrink-0 text-[var(--haven-muted)]">
-                      {formatDateTime(entry.timestamp, lang)}
-                    </span>
-                    <span
-                      className={`shrink-0 uppercase text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                        entry.level === "error"
-                          ? "bg-rose-500/15 text-rose-400"
-                          : entry.level === "warn"
-                          ? "bg-amber-500/15 text-amber-400"
-                          : "bg-[var(--haven-accent-soft)] text-[var(--haven-accent)]"
-                      }`}
-                    >
-                      {entry.level}
-                    </span>
-                    <span className="text-[var(--haven-text)]">{entry.message}</span>
-                  </div>
-                ))}
-              </div>
             </section>
             ))}
 

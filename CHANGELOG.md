@@ -5,6 +5,22 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6] - 2026-12-29
+
+### Changed
+- **1:1 Synvero-Aligned Settings Redesign**:
+  - Top category `TabPillGlide` (`General | Notifications | Backup & Import | Diagnostics`) sized to `h-11` (`44px`) outer / `h-9 px-3.5 rounded-lg` buttons.
+  - **General Tab 3-Card Layout**: Merged *Daemon & Autostart* and *Background Daemon* into a single **Startup & Background Daemon** card with live `Running · XX MiB` status pill and 2 clean toggles (*Run standalone background daemon* + *Start on Windows/OS login*); unified language order (`English | Deutsch`); added subtle divider above *Reduce motion & animations*; converted *Check for updates* into a calm secondary `glass-surface` button and removed the redundant static version box.
+  - **Notifications Tab**: Switched the inner 5-channel provider `TabPillGlide` (`Desktop | ntfy | Gotify | Webhook | Email`) to the subtle gray pill variant so it never competes with the Sky-Blue **Send Test** button.
+  - **Backup & Import Tab**: Added an `Eye` / `EyeOff` password visibility toggle inside the encryption passphrase field.
+  - **Diagnostics Tab**: Promoted **Export Diagnostics** to a primary Sky-Blue button with `FileJson` icon, kept **Refresh** and **Open Logs Folder** icons in Sky-Blue, added a subtle divider above the 4 runtime tiles, and placed the log viewer inside an inset frame.
+- **Removed Redundant Logs Sidebar Tab**: Consolidated logs into *Settings → Diagnostics* for a cleaner 5-item sidebar (`Overview`, `Backups`, `Snapshots`, `Statistics`, `Settings`).
+- **Clean Windows Apps & Features Metadata**: Control Panel now displays `Haven` as the app name and `Haven` as the publisher.
+- **Refreshed README, Screenshots & Live Demo GIF**: Regenerated authentic Light/Dark screenshots and demo GIF directly from `v0.3.6` and updated feature documentation.
+
+### Fixed
+- **Permanent `Exit Haven Daemon`**: Fixed tray exit signaling (`notify_one()` + `notify_waiters()`, clean tray drop, `process::exit(0)`) and ensured `haven-ui` only auto-boots `havend` once at startup (never on subsequent refreshes), so exiting the daemon from the system tray keeps it stopped until the next reboot or manual launch.
+
 ## [0.3.5] - 2026-12-28
 
 ### Changed

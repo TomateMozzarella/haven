@@ -3,9 +3,9 @@
 
 #define MyAppName "Haven"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.5"
+  #define MyAppVersion "0.3.6"
 #endif
-#define MyAppPublisher "TomateMozzarella"
+#define MyAppPublisher "Haven"
 #define MyAppURL "https://github.com/TomateMozzarella/haven"
 #define MyAppExeName "haven-ui.exe"
 #define MyDaemonExeName "havend.exe"
@@ -27,7 +27,7 @@ OutputDir=Output
 OutputBaseFilename=Haven-Setup-{#MyAppVersion}-x64
 SetupIconFile=assets\haven.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
-UninstallDisplayName={#MyAppName} — Encrypted Backup
+UninstallDisplayName={#MyAppName}
 WizardStyle=modern
 WizardSizePercent=110
 WizardImageFile=assets\wizard-sidebar.bmp

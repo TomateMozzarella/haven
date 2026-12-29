@@ -201,13 +201,14 @@ export function MagneticButton({
   );
 }
 
-/* 4. TAB PILL GLIDE — Sky-Blue #0284c7 active pill with white text in both Light & Dark mode */
+/* 4. TAB PILL GLIDE — Sky-Blue #0284c7 primary pill or calm subtle gray pill */
 export function TabPillGlide<T extends string>({
   items,
   activeId,
   onChange,
   layoutId = "haven-tab-pill",
   size = "md",
+  variant = "primary",
   fullWidth = false,
   className = "",
   reducedMotion,
@@ -217,17 +218,32 @@ export function TabPillGlide<T extends string>({
   onChange: (id: T, e?: React.MouseEvent<HTMLButtonElement>) => void;
   layoutId?: string;
   size?: "sm" | "md" | "lg";
+  variant?: "primary" | "subtle";
   fullWidth?: boolean;
   className?: string;
   reducedMotion?: boolean;
 }) {
   const reduced = useReducedMotionPref(reducedMotion);
   const containerHeight = size === "lg" ? "h-11" : size === "sm" ? "h-9" : "h-10";
-  const btnCls = size === "lg" ? "px-4 text-sm" : size === "sm" ? "px-3 text-xs" : "px-3.5 text-sm";
+  const btnHeight = size === "lg" ? "h-9" : "h-full";
+  const btnCls = size === "lg" ? "px-3.5 text-sm" : size === "sm" ? "px-3 text-xs" : "px-3.5 text-sm";
+  const containerSurface =
+    variant === "subtle"
+      ? "bg-slate-200/70 dark:bg-white/[0.06]"
+      : "glass-surface";
+  const activePillCls =
+    variant === "subtle"
+      ? "bg-white shadow-2xs dark:bg-white/[0.12]"
+      : "bg-sky-600 shadow-xs";
+  const activeTextCls =
+    variant === "subtle"
+      ? "text-slate-900 dark:text-white"
+      : "text-white";
+
   return (
     <div
       role="tablist"
-      className={`glass-surface ${containerHeight} ${
+      className={`${containerSurface} relative ${containerHeight} ${
         fullWidth ? "flex w-full" : "inline-flex"
       } items-center gap-1 rounded-xl p-1 ${className}`}
     >
@@ -240,11 +256,11 @@ export function TabPillGlide<T extends string>({
             type="button"
             aria-selected={active}
             onClick={(e) => onChange(item.id, e)}
-            className={`relative inline-flex h-full ${
+            className={`relative inline-flex ${btnHeight} ${
               fullWidth ? "flex-1 justify-center" : ""
             } items-center gap-1.5 rounded-lg ${btnCls} font-medium transition-colors cursor-pointer ${
               active
-                ? "text-white"
+                ? activeTextCls
                 : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
             }`}
           >
@@ -252,7 +268,7 @@ export function TabPillGlide<T extends string>({
               <motion.span
                 layoutId={reduced ? undefined : layoutId}
                 transition={TRANSITION_PILL}
-                className="absolute inset-0 rounded-lg bg-sky-600 shadow-xs"
+                className={`absolute inset-0 rounded-lg ${activePillCls}`}
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -548,6 +564,7 @@ export function ButtonToProgress({
   doneLabel = "Done",
   onClick,
   icon,
+  variant = "primary",
   className = "",
   reducedMotion,
 }: {
@@ -558,10 +575,15 @@ export function ButtonToProgress({
   doneLabel?: string;
   onClick: () => void;
   icon?: React.ReactNode;
+  variant?: "primary" | "secondary";
   className?: string;
   reducedMotion?: boolean;
 }) {
   const reduced = useReducedMotionPref(reducedMotion);
+  const idleCls =
+    variant === "secondary"
+      ? "glass-surface text-slate-900 dark:text-slate-100 hover:border-sky-600/40"
+      : "bg-sky-600 hover:bg-sky-500 text-white border border-transparent shadow-xs";
   return (
     <motion.button
       type="button"
@@ -569,12 +591,12 @@ export function ButtonToProgress({
       disabled={state === "running"}
       onClick={onClick}
       transition={{ duration: 0.25, ease: EASE_CALM }}
-      className={`relative overflow-hidden inline-flex h-10 items-center justify-center gap-2 rounded-xl px-4 text-sm font-medium transition-colors cursor-pointer ${
+      className={`relative overflow-hidden inline-flex h-10 shrink-0 whitespace-nowrap items-center justify-center gap-2 rounded-xl px-4 text-sm font-medium transition-colors cursor-pointer ${
         state === "done"
           ? "bg-emerald-600/12 text-emerald-600 dark:text-emerald-400 border border-emerald-600/30"
           : state === "running"
             ? "glass-surface text-slate-900 dark:text-slate-100 border-sky-600/35 min-w-[148px]"
-            : "bg-sky-600 hover:bg-sky-500 text-white border border-transparent shadow-xs"
+            : idleCls
       } ${className}`}
     >
       {state === "running" && (

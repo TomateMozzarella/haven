@@ -647,6 +647,8 @@ impl Default for SmtpConfig {
 pub struct AppSettings {
     pub autostart_daemon: bool,
     #[serde(default = "default_true")]
+    pub run_background_daemon: bool,
+    #[serde(default = "default_true")]
     pub autostart_tray: bool,
     pub theme: String,
     pub language: String,
@@ -689,6 +691,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             autostart_daemon: true,
+            run_background_daemon: true,
             autostart_tray: true,
             theme: "system".into(),
             language: "de".into(),

@@ -270,6 +270,8 @@ fn run_windows_tray(
             } else if event.id == item_update.id() {
                 on_check_updates();
             } else if event.id == item_quit.id() {
+                drop(tray);
+                shutdown.notify_one();
                 shutdown.notify_waiters();
                 break;
             } else if let Some((_, jid)) = job_ids.iter().find(|(mid, _)| *mid == event.id) {
@@ -404,7 +406,10 @@ fn run_linux_tray(
                 ksni::MenuItem::Separator,
                 StandardItem {
                     label: "Exit Haven Daemon".into(),
-                    activate: Box::new(|this: &mut Self| this.shutdown.notify_waiters()),
+                    activate: Box::new(|this: &mut Self| {
+                        this.shutdown.notify_one();
+                        this.shutdown.notify_waiters();
+                    }),
                     ..Default::default()
                 }
                 .into(),

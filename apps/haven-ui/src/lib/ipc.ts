@@ -175,6 +175,7 @@ export const havenApi = {
 /* --- Interactive Browser Fallback Store (when previewed outside Tauri) --- */
 let mockSettings: AppSettings = {
   autostart_daemon: true,
+  run_background_daemon: true,
   autostart_tray: true,
   theme: "system",
   language: "de",
@@ -338,7 +339,7 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
   switch (method) {
     case "daemon_status":
       return {
-        version: "0.3.5",
+        version: "0.3.6",
         platform: "windows-x86_64 (Preview)",
         uptime_seconds: 14820,
         memory_bytes: 11_400_000,
@@ -477,7 +478,7 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
     case "list_logs":
       return [
         { id: 3, timestamp: new Date(Date.now() - 3600_000 * 4).toISOString(), level: "info", job_id: "job-docs-nas", message: "Backup completed: 14,820 files (184 new chunks packed & encrypted)" },
-        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.3.5 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
+        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.3.6 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
         { id: 1, timestamp: new Date(Date.now() - 86400_000).toISOString(), level: "info", job_id: "job-photos-usb", message: "USB volume 'HAVEN_USB' detected — auto-backup started" },
       ] as T;
     case "get_settings":
@@ -494,14 +495,14 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
       return { imported_jobs: mockJobs.length } as T;
     case "check_updates":
       return {
-        current_version: "0.3.5",
-        latest_version: "0.3.5",
+        current_version: "0.3.6",
+        latest_version: "0.3.6",
         update_available: false,
         release_url: "https://github.com/TomateMozzarella/haven/releases",
         release_notes: "You are running the latest version of Haven.",
       } as T;
     case "export_diagnostics":
-      return { generated_at: new Date().toISOString(), version: "0.3.5", mode: "preview" } as T;
+      return { generated_at: new Date().toISOString(), version: "0.3.6", mode: "preview" } as T;
     default:
       return null as T;
   }

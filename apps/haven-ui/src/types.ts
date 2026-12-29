@@ -273,6 +273,7 @@ export interface SmtpConfig {
 
 export interface AppSettings {
   autostart_daemon: boolean;
+  run_background_daemon?: boolean;
   autostart_tray: boolean;
   theme: "system" | "dark" | "light";
   language: string;
