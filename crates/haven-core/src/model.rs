@@ -8,6 +8,7 @@ use uuid::Uuid;
 /// - `Full`: Always writes a complete baseline snapshot.
 /// - `Incremental`: Records changes since the immediately preceding snapshot.
 /// - `Differential`: Records changes since the last Full baseline snapshot.
+/// - `Cdp`: Continuous Data Protection (real-time filesystem watcher with debounced micro-snapshots).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BackupMode {
@@ -16,6 +17,7 @@ pub enum BackupMode {
     Full,
     Incremental,
     Differential,
+    Cdp,
 }
 
 /// Cipher suite for zero-knowledge end-to-end encryption.
@@ -316,6 +318,14 @@ fn default_anomaly_threshold() -> u8 {
     50
 }
 
+fn default_cdp_debounce() -> u64 {
+    30
+}
+
+fn default_cdp_compact() -> usize {
+    24
+}
+
 /// Complete configuration for a backup job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupJob {
@@ -324,12 +334,18 @@ pub struct BackupJob {
     pub enabled: bool,
     pub sources: Vec<String>,
     pub target: StorageTarget,
-    /// Backup strategy: IncrementalForever (default), Full, Incremental, or Differential.
+    /// Backup strategy: IncrementalForever (default), Full, Incremental, Differential, or Cdp.
     #[serde(default)]
     pub backup_mode: BackupMode,
     /// For `Incremental` / `Differential`: force a fresh `Full` baseline every N runs (0 = never).
     #[serde(default)]
     pub full_every_n_runs: u32,
+    /// For `Cdp`: quiet debounce window in seconds (15..=300, default 30) before triggering micro-snapshot.
+    #[serde(default = "default_cdp_debounce")]
+    pub cdp_debounce_secs: u64,
+    /// For `Cdp`: compact micro-snapshots once this many CDP snapshots accumulate (default 24).
+    #[serde(default = "default_cdp_compact")]
+    pub cdp_compact_after_count: usize,
     /// Automatically run GFS pruning after each successful backup.
     #[serde(default)]
     pub auto_prune_after_backup: bool,
@@ -389,6 +405,8 @@ impl BackupJob {
             target,
             backup_mode: BackupMode::IncrementalForever,
             full_every_n_runs: 0,
+            cdp_debounce_secs: 30,
+            cdp_compact_after_count: 24,
             auto_prune_after_backup: false,
             verify_sample_percent: 0,
             replication_target: None,

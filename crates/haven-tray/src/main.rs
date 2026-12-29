@@ -89,7 +89,7 @@ fn spawn_event_listener(rt: Arc<Runtime>) {
                 DaemonEvent::Notice { title, body, .. } => {
                     send_os_notification(&title, &body);
                 }
-                DaemonEvent::Progress(_) => {}
+                DaemonEvent::Progress(_) | DaemonEvent::UpdateProgress(_) => {}
             })
             .await;
 

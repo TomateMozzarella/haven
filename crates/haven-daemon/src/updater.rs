@@ -113,8 +113,24 @@ pub async fn check_github_updates() -> Result<UpdateInfo> {
 }
 
 /// Download, SHA-256 verify, and apply the latest release update (silent installer on Windows,
-/// detached ZIP swap in Portable Mode, verified tarball staging on Linux).
-pub async fn install_update(info: &UpdateInfo, shutdown: Arc<Notify>) -> Result<String> {
+/// detached ZIP swap in Portable Mode, verified tarball staging on Linux), streaming live
+/// `UpdateProgressEvent` updates every ~80 ms.
+pub async fn install_update(
+    info: &UpdateInfo,
+    shutdown: Arc<Notify>,
+    events_tx: tokio::sync::broadcast::Sender<haven_ipc::DaemonEvent>,
+) -> Result<String> {
+    let emit = |phase: &str, downloaded_bytes: u64, total_bytes: Option<u64>, percent: u8| {
+        let _ = events_tx.send(haven_ipc::DaemonEvent::UpdateProgress(
+            haven_ipc::UpdateProgressEvent {
+                phase: phase.to_string(),
+                downloaded_bytes,
+                total_bytes,
+                percent,
+            },
+        ));
+    };
+
     let url = info
         .download_url
         .as_deref()
@@ -129,18 +145,35 @@ pub async fn install_update(info: &UpdateInfo, shutdown: Arc<Notify>) -> Result<
 
     let client = reqwest::Client::builder()
         .user_agent(format!("Haven-Daemon/{APP_VERSION}"))
-        .timeout(std::time::Duration::from_secs(180))
+        .timeout(std::time::Duration::from_secs(300))
         .build()?;
 
-    let bytes = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
+    emit("downloading", 0, None, 0);
 
-    let actual_sha = hex::encode(Sha256::digest(&bytes));
+    let mut resp = client.get(url).send().await?.error_for_status()?;
+    let total_bytes = resp.content_length();
+    let mut bytes = Vec::with_capacity(total_bytes.unwrap_or(0) as usize);
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+
+    while let Some(chunk) = resp.chunk().await? {
+        hasher.update(&chunk);
+        bytes.extend_from_slice(&chunk);
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if last_emit.elapsed() >= std::time::Duration::from_millis(80) {
+            let pct = total_bytes
+                .filter(|t| *t > 0)
+                .map(|t| ((downloaded as f64 / t as f64) * 90.0).min(90.0) as u8)
+                .unwrap_or(50);
+            emit("downloading", downloaded, total_bytes, pct);
+            last_emit = std::time::Instant::now();
+        }
+    }
+
+    emit("verifying", downloaded, total_bytes.or(Some(downloaded)), 94);
+
+    let actual_sha = hex::encode(hasher.finalize());
     if let Some(ref expected) = info.sha256 {
         if !expected.eq_ignore_ascii_case(&actual_sha) {
             return Err(anyhow!(
@@ -148,6 +181,8 @@ pub async fn install_update(info: &UpdateInfo, shutdown: Arc<Notify>) -> Result<
             ));
         }
     }
+
+    emit("installing", downloaded, total_bytes.or(Some(downloaded)), 98);
 
     #[cfg(target_os = "windows")]
     {
@@ -160,14 +195,17 @@ pub async fn install_update(info: &UpdateInfo, shutdown: Arc<Notify>) -> Result<
             std::process::Command::new(&staged_path)
                 .args([
                     "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
                     "/CLOSEAPPLICATIONS",
                     "/NORESTART",
                     "/LAUNCHUI=1",
                 ])
                 .spawn()?;
+            emit("installing", downloaded, total_bytes.or(Some(downloaded)), 100);
             let sd = Arc::clone(&shutdown);
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                sd.notify_one();
                 sd.notify_waiters();
             });
             return Ok(format!(

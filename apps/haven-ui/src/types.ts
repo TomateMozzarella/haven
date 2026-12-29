@@ -1,4 +1,4 @@
-export type BackupMode = "incremental_forever" | "full" | "incremental" | "differential";
+export type BackupMode = "incremental_forever" | "full" | "incremental" | "differential" | "cdp";
 export type CipherSuite = "aes256_gcm" | "x_cha_cha20_poly1305";
 export type PostBackupAction = "none" | "sleep" | "shutdown";
 export type RunStatus = "running" | "paused" | "success" | "warning" | "failed" | "cancelled";
@@ -116,6 +116,8 @@ export interface BackupJob {
   target: StorageTarget;
   backup_mode: BackupMode;
   full_every_n_runs: number;
+  cdp_debounce_secs?: number;
+  cdp_compact_after_count?: number;
   auto_prune_after_backup: boolean;
   verify_sample_percent: number;
   replication_target?: StorageTarget | null;
@@ -247,6 +249,13 @@ export interface BackupProgress {
   eta_seconds?: number | null;
   percent: number;
   paused: boolean;
+}
+
+export interface UpdateProgressEvent {
+  phase: "downloading" | "verifying" | "installing" | string;
+  downloaded_bytes: number;
+  total_bytes?: number | null;
+  percent: number;
 }
 
 export interface UpdateInfo {

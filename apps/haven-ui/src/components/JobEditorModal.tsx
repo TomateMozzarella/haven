@@ -205,24 +205,24 @@ function TargetFields({
 }) {
   return (
     <div className="space-y-3.5">
-      <div className="overflow-x-auto pb-0.5">
-        <TabPillGlide
-          layoutId={layoutId}
-          size="sm"
-          activeId={target.kind}
-          onChange={(kind) => onChange(defaultTargetOf(kind))}
-          reducedMotion={reducedMotion}
-          items={[
-            { id: "local", label: t.targetLocal },
-            { id: "smb", label: t.targetSmb },
-            { id: "sftp", label: t.targetSftp },
-            { id: "s3", label: t.targetS3 },
-            { id: "web_dav", label: t.targetWebDav },
-            { id: "azure_blob", label: "Azure" },
-            { id: "rclone", label: "Rclone" },
-          ]}
-        />
-      </div>
+      <TabPillGlide
+        layoutId={layoutId}
+        size="sm"
+        variant="subtle"
+        fullWidth
+        activeId={target.kind}
+        onChange={(kind) => onChange(defaultTargetOf(kind))}
+        reducedMotion={reducedMotion}
+        items={[
+          { id: "local", label: t.targetLocal },
+          { id: "smb", label: t.targetSmb },
+          { id: "sftp", label: t.targetSftp },
+          { id: "s3", label: t.targetS3 },
+          { id: "web_dav", label: t.targetWebDav },
+          { id: "azure_blob", label: "Azure" },
+          { id: "rclone", label: "Rclone" },
+        ]}
+      />
 
       {target.kind === "local" && (
         <div className="space-y-3">
@@ -807,6 +807,11 @@ export function JobEditorModal({
     { id: "full", title: t.modeFullTitle, desc: t.modeFullDesc },
     { id: "incremental", title: t.modeIncTitle, desc: t.modeIncDesc },
     { id: "differential", title: t.modeDiffTitle, desc: t.modeDiffDesc },
+    {
+      id: "cdp",
+      title: "CDP / Nonstop (Real-Time)",
+      desc: "Watches source folders continuously and triggers debounced micro-snapshots automatically.",
+    },
   ];
 
   const steps: { id: WizardStep; label: string }[] = [
@@ -1188,6 +1193,29 @@ export function JobEditorModal({
                         setJob({
                           ...job,
                           full_every_n_runs: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                )}
+                {job.backup_mode === "cdp" && (
+                  <div className="max-w-xs pt-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                      CDP Debounce Window (seconds, 15–300)
+                    </label>
+                    <input
+                      type="number"
+                      min={15}
+                      max={300}
+                      value={job.cdp_debounce_secs ?? 30}
+                      onChange={(e) =>
+                        setJob({
+                          ...job,
+                          cdp_debounce_secs: Math.min(
+                            300,
+                            Math.max(15, Number(e.target.value) || 30)
+                          ),
                         })
                       }
                       className={inputCls}
@@ -1603,7 +1631,7 @@ export function JobEditorModal({
                   <Shield className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                   Ransomware Guard & Immutability
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <div className="space-y-3">
                   <ToggleSquash
                     checked={job.anomaly_detection_enabled ?? true}
                     onChange={(v) => setJob({ ...job, anomaly_detection_enabled: v })}

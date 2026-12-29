@@ -5,8 +5,8 @@ import {
   Archive,
   BarChart3,
   CheckCircle2,
-  Download,
   Edit3,
+  ExternalLink,
   Eye,
   FolderArchive,
   HardDrive,
@@ -23,7 +23,6 @@ import {
   RotateCcw,
   Settings as SettingsIcon,
   ShieldCheck,
-  Sparkles,
   Square,
   Sun,
   Trash2,
@@ -41,6 +40,7 @@ import type {
   Snapshot,
   SnapshotSummary,
   UpdateInfo,
+  UpdateProgressEvent,
 } from "./types";
 import { havenApi, isTauriRuntime } from "./lib/ipc";
 import {
@@ -117,10 +117,12 @@ export function App() {
   const [exportIncludeSettings, setExportIncludeSettings] = useState(true);
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
   const [checkBtnState, setCheckBtnState] = useState<ProgressButtonState>("idle");
-  const [installBtnState, setInstallBtnState] = useState<ProgressButtonState>("idle");
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const windowShownRef = useRef(false);
   const daemonBootedRef = useRef(false);
+  const notifiedUpdateVersionRef = useRef<string | null>(null);
 
   const [mounts, setMounts] = useState<MountedSnapshotInfo[]>([]);
   const [mountingSnap, setMountingSnap] = useState(false);
@@ -242,6 +244,8 @@ export function App() {
           refreshAll();
         } else if (evt.event === "update_available") {
           setUpdateInfo(evt.payload as UpdateInfo);
+        } else if (evt.event === "update_progress") {
+          setUpdateProgress(evt.payload as UpdateProgressEvent);
         }
       })
       .then((fn) => {
@@ -251,6 +255,18 @@ export function App() {
       unlisten?.();
     };
   }, [notify, refreshAll]);
+
+  // Fire a single deduplicated info toast whenever a new version is discovered
+  useEffect(() => {
+    if (
+      updateInfo?.update_available &&
+      updateInfo.latest_version &&
+      notifiedUpdateVersionRef.current !== updateInfo.latest_version
+    ) {
+      notifiedUpdateVersionRef.current = updateInfo.latest_version;
+      notify(`${t.updateAvailable}: Haven v${updateInfo.latest_version}`, "info");
+    }
+  }, [updateInfo, notify, t.updateAvailable]);
 
   const handleRunBackup = async (job: BackupJob) => {
     setBtnStates((p) => ({ ...p, [job.id]: "running" }));
@@ -387,20 +403,26 @@ export function App() {
   };
 
   const handleInstallUpdate = async () => {
+    setInstallingUpdate(true);
+    setUpdateProgress({
+      phase: "downloading",
+      downloaded_bytes: 0,
+      total_bytes: null,
+      percent: 4,
+    });
     try {
-      setInstallBtnState("running");
       const res = await havenApi.installUpdate();
-      setInstallBtnState(res.started ? "done" : "idle");
-      notify(res.message);
-      if (!res.started && updateInfo?.release_url) {
-        await havenApi.openExternal(updateInfo.release_url);
+      if (!res.started) {
+        setInstallingUpdate(false);
+        setUpdateProgress(null);
+        if (updateInfo?.release_url) {
+          await havenApi.openExternal(updateInfo.release_url);
+        }
       }
     } catch (e) {
-      setInstallBtnState("idle");
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
       notify(e instanceof Error ? e.message : String(e), "err");
-      if (updateInfo?.release_url) {
-        await havenApi.openExternal(updateInfo.release_url);
-      }
     }
   };
 
@@ -651,26 +673,60 @@ export function App() {
 
       {/* Main Content Area */}
       <div className="flex flex-1 flex-col overflow-hidden">
-        {updateInfo?.update_available && (
-          <div className="border-b border-sky-600/25 bg-sky-600/10 px-6 py-2.5 flex items-center justify-between text-sm">
-            <span className="inline-flex items-center gap-2 text-sky-700 dark:text-sky-400 font-medium">
-              <Sparkles className="h-4 w-4" />
-              {t.updateBanner} <strong>v{updateInfo.latest_version}</strong> {t.updateAvailableText} v
-              {updateInfo.current_version}).
-            </span>
-            <ButtonToProgress
-              state={installBtnState}
-              idleLabel={t.updateNow}
-              runningLabel={t.updateLoading}
-              doneLabel={t.updateDone}
-              onClick={handleInstallUpdate}
-              icon={<Download className="h-4 w-4" />}
-              reducedMotion={reducedMotion}
-            />
-          </div>
-        )}
-
         <main className="no-scrollbar flex-1 overflow-y-auto px-7 py-6 space-y-5">
+          {updateInfo?.update_available && (
+            <div className="mb-5 space-y-3 rounded-2xl border border-sky-200/80 bg-sky-50/85 px-5 py-4 text-sm text-sky-900 backdrop-blur-md dark:border-sky-400/20 dark:bg-sky-500/10 dark:text-sky-200">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span>
+                  <strong>{t.updateAvailable}:</strong> Haven v{updateInfo.latest_version}
+                </span>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={installingUpdate}
+                    onClick={() => void handleInstallUpdate()}
+                    className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    {installingUpdate ? t.updatingNow : t.updateNow}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void havenApi.openExternal(updateInfo.release_url)}
+                    className="inline-flex h-10 shrink-0 items-center gap-1.5 px-2 text-sm font-semibold text-sky-700 hover:underline dark:text-sky-300 cursor-pointer"
+                  >
+                    {t.downloadUpdate}
+                    <ExternalLink className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+              {updateProgress && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-medium">
+                    <span>
+                      {updateProgress.phase === "verifying"
+                        ? t.updatePhaseVerifying
+                        : updateProgress.phase === "installing"
+                          ? t.updatePhaseInstalling
+                          : `${t.updatePhaseDownloading}${
+                              updateProgress.total_bytes
+                                ? ` (${formatBytes(updateProgress.downloaded_bytes)} / ${formatBytes(updateProgress.total_bytes)})`
+                                : updateProgress.downloaded_bytes > 0
+                                  ? ` (${formatBytes(updateProgress.downloaded_bytes)})`
+                                  : "…"
+                            }`}
+                    </span>
+                    <span className="tabular-nums">{updateProgress.percent}%</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-sky-200/70 dark:bg-sky-950/70">
+                    <div
+                      className="h-full rounded-full bg-sky-600 transition-all duration-150 dark:bg-sky-400"
+                      style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           {nav !== "settings" && (
             <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
               <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">

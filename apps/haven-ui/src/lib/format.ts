@@ -74,6 +74,8 @@ export function backupModeLabel(mode?: string): string {
       return "Incremental";
     case "differential":
       return "Differential";
+    case "cdp":
+      return "CDP (Real-Time)";
     default:
       return "Incremental-Forever";
   }

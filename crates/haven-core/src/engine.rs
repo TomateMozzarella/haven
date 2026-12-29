@@ -212,6 +212,7 @@ fn resolve_backup_chain(
             latest.map(|s| s.id.clone()),
             None,
         ),
+        BackupMode::Cdp => (BackupMode::Cdp, latest.map(|s| s.id.clone()), None),
     }
 }
 

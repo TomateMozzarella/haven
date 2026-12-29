@@ -5,6 +5,24 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-29
+
+### Added
+- **Continuous Data Protection (CDP / Nonstop Real-Time Backup)**:
+  - Added recursive OS filesystem watching (`crates/haven-core/src/cdp.rs`, powered by `notify` — Windows `ReadDirectoryChangesW` / Linux `inotify`) with a coalescing `CdpDebouncer` (`15–300s` quiet window + max-wait cap).
+  - Daemon (`havend`) automatically syncs active CDP watchers at startup and whenever jobs are saved, deleted, or imported, triggering deduplicated micro-snapshots immediately after file bursts settle.
+  - Added **CDP / Nonstop (Real-Time)** backup mode and debounce window configuration in the Job Wizard (`JobEditorModal`).
+- **Single-Instance Desktop UI**: Integrated `tauri-plugin-single-instance` so launching `haven-ui` while it is already open focuses and unminimizes the existing window instead of spawning duplicate instances.
+- **Streaming Update Progress Banner**:
+  - Upgraded `havend` self-updater to stream release downloads in chunks with incremental SHA-256 verification and emit `UpdateProgressEvent` (`downloading` with MB/MB & %, `verifying`, `installing` with `/SUPPRESSMSGBOXES`) every ~80 ms.
+  - Moved the sky-tinted glass Update Banner to the top of `<main>` across all tabs with an inline progress bar inside the same card (no extra green success toast) and deduplicated once-per-version `info` toast notifications.
+
+### Changed
+- **Job Wizard Target Tabs & Ransomware Guard Layout**:
+  - Aligned target protocol tabs flush with the `1. SOURCE` and `2. TARGET` cards (`fullWidth`) using the calm gray `subtle` glide pill style.
+  - Stacked the **Ransomware / Mass-Change Early Warning** toggle and **Alert Threshold (%)** input vertically for cleaner alignment.
+- **Concise Import Label**: Renamed `Import Repository` / `Repository importieren` to **Import** / **Importieren** in the Backups header.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

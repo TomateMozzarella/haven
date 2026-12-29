@@ -153,6 +153,15 @@ impl IpcResponse {
     }
 }
 
+/// Live download/verify/install progress streamed from `havend` during self-update.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateProgressEvent {
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: u8,
+}
+
 /// Real-time events broadcast from `havend` to connected UI and Tray clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
@@ -165,6 +174,7 @@ pub enum DaemonEvent {
         message: String,
     },
     UpdateAvailable(UpdateInfo),
+    UpdateProgress(UpdateProgressEvent),
     Notice {
         level: String,
         title: String,

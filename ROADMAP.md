@@ -70,7 +70,7 @@ Delivers **all Category A daily-driver priorities** and resolves every gap surfa
 
 ---
 
-## v0.4.0 — Power-User, Cloud Diversity & Analytics *(Current Release — Category B)*
+## v0.4.0 — Power-User, Cloud Diversity & Analytics *(Released)*
 - [x] **Cloud Provider Ecosystem**: Universal **`rclone` bridge backend** (unlocking 70+ cloud providers: OneDrive, Google Drive, Dropbox, Box, Mega, GCS, FTP/FTPS, etc.) + native pure-Rust **Azure Blob Storage** (SAS & SharedKey HMAC-SHA256)
 - [x] **Mountable Read-Only Snapshots**: One-click **Mount / Open / Unmount** as a read-only virtual drive letter on Windows (`H:\`) or read-only virtual folder on Linux — browse encrypted backups directly in Explorer/Files with automatic cleanup
 - [x] **Anomaly / Ransomware Early Warning & Immutable Backups**: Mass-change & ransomware-extension detector (`anomaly.rs`) that halts auto-prune and alerts immediately, plus **Immutable Append-Only Mode** and **S3 Object Lock** (`GOVERNANCE` / `COMPLIANCE`)
@@ -79,9 +79,9 @@ Delivers **all Category A daily-driver priorities** and resolves every gap surfa
 
 ---
 
-## v0.5.0 — Continuous Data Protection *(Planned — Category C1)*
-- [ ] **CDP / Nonstop Backup**: Real-time filesystem watcher (`notify` crate + Windows NTFS **USN Change Journal**)
-- [ ] Debounced micro-snapshot writer with lock-free journal cursor checkpointing and configurable retention compaction
+## v0.5.0 — Continuous Data Protection *(Current Release — Category C1)*
+- [x] **CDP / Nonstop Backup**: Real-time recursive filesystem watcher (`notify` crate — Windows `ReadDirectoryChangesW` & Linux `inotify`) managed directly by `havend`
+- [x] Coalescing `CdpDebouncer` (`15–300s` quiet window + max-wait cap) triggering automatic deduplicated micro-snapshots with zero idle polling overhead
 
 ---
 

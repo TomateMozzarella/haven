@@ -39,6 +39,7 @@ struct DaemonState {
     active_runs: Mutex<HashMap<String, Arc<RunControl>>>,
     latest_update: Mutex<Option<UpdateInfo>>,
     mounts: haven_core::mount::SnapshotMountManager,
+    cdp_watchers: Mutex<HashMap<String, haven_core::cdp::CdpWatcherHandle>>,
     events_tx: broadcast::Sender<DaemonEvent>,
     tray_bridge: Arc<TrayBridge>,
     shutdown: Arc<Notify>,
@@ -54,12 +55,65 @@ impl DaemonState {
             active_runs: Mutex::new(HashMap::new()),
             latest_update: Mutex::new(None),
             mounts: haven_core::mount::SnapshotMountManager::new(),
+            cdp_watchers: Mutex::new(HashMap::new()),
             events_tx,
             tray_bridge,
             shutdown: Arc::new(Notify::new()),
         });
         state.refresh_tray_jobs();
         state
+    }
+
+    /// Reconcile real-time OS filesystem watchers for all enabled CDP jobs.
+    fn sync_cdp_watchers(self: &Arc<Self>) {
+        // Drop existing watchers cleanly before rebuilding
+        {
+            let mut map = self.cdp_watchers.lock().unwrap();
+            map.clear();
+        }
+        let Ok(jobs) = self.db.list_jobs() else {
+            return;
+        };
+        let rt = tokio::runtime::Handle::current();
+        for job in jobs {
+            if !job.enabled || job.backup_mode != haven_core::model::BackupMode::Cdp {
+                continue;
+            }
+            let st = Arc::clone(self);
+            let jid = job.id.clone();
+            let jname = job.name.clone();
+            let pause_battery = job.performance.pause_on_battery;
+            let pause_metered = job.performance.pause_on_metered;
+            let rt_cb = rt.clone();
+            if let Ok(handle) = haven_core::cdp::spawn_cdp_watcher(
+                job.id.clone(),
+                job.sources.clone(),
+                job.cdp_debounce_secs,
+                move |changed_count| {
+                    if pause_battery && scheduler::is_on_battery() {
+                        return;
+                    }
+                    if pause_metered && scheduler::is_metered_connection() {
+                        return;
+                    }
+                    let st2 = Arc::clone(&st);
+                    let jid2 = jid.clone();
+                    let jname2 = jname.clone();
+                    rt_cb.spawn(async move {
+                        let _ = st2.db.add_log(
+                            "info",
+                            Some(&jid2),
+                            &format!(
+                                "CDP detected {changed_count} change(s) in '{jname2}' — starting micro-snapshot"
+                            ),
+                        );
+                        let _ = st2.spawn_backup(jid2);
+                    });
+                },
+            ) {
+                self.cdp_watchers.lock().unwrap().insert(job.id, handle);
+            }
+        }
     }
 
     fn refresh_tray_jobs(&self) {
@@ -392,6 +446,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             match state.db.upsert_job(&job) {
                 Ok(()) => {
                     state.refresh_tray_jobs();
+                    state.sync_cdp_watchers();
                     let _ = state.db.add_log(
                         "info",
                         Some(&job.id),
@@ -405,6 +460,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
         IpcRequest::DeleteJob { job_id } => match state.db.delete_job(&job_id) {
             Ok(()) => {
                 state.refresh_tray_jobs();
+                    state.sync_cdp_watchers();
                 let _ = state.db.add_log("warn", Some(&job_id), "Deleted backup job");
                 IpcResponse::success(true)
             }
@@ -435,6 +491,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
                         return IpcResponse::err(e.to_string());
                     }
                     state.refresh_tray_jobs();
+                    state.sync_cdp_watchers();
                     let _ = state.db.add_log(
                         "info",
                         Some(&job.id),
@@ -705,6 +762,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             Ok(bytes) => match state.db.import_bundle(&bytes, passphrase.as_deref()) {
                 Ok(count) => {
                     state.refresh_tray_jobs();
+                    state.sync_cdp_watchers();
                     IpcResponse::success(serde_json::json!({ "imported_jobs": count }))
                 }
                 Err(e) => IpcResponse::err(e.to_string()),
@@ -742,7 +800,13 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
                     "started": false
                 }));
             }
-            match updater::install_update(&info, Arc::clone(&state.shutdown)).await {
+            match updater::install_update(
+                &info,
+                Arc::clone(&state.shutdown),
+                state.events_tx.clone(),
+            )
+            .await
+            {
                 Ok(msg) => IpcResponse::success(serde_json::json!({
                     "message": msg,
                     "started": true
@@ -839,6 +903,7 @@ async fn main() -> Result<()> {
 
     let db = HavenDb::open(&db_path)?;
     let state = DaemonState::new(db);
+    state.sync_cdp_watchers();
     info!(version = APP_VERSION, db = %db_path.display(), "Haven daemon (havend) starting");
 
     // Background scheduler loop (checks every 30s, ultra-low CPU)
@@ -1011,6 +1076,7 @@ async fn main() -> Result<()> {
         }
     }
 
+    state.cdp_watchers.lock().unwrap().clear();
     state.mounts.unmount_all();
     cleanup_stale_socket();
     std::process::exit(0);
