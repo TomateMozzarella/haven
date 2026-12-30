@@ -56,6 +56,8 @@ pub struct ChunkStore {
     pub packs: HashMap<String, PackIndex>,
     pub missing_packs: Vec<String>,
     pub corrupt_indices: Vec<String>,
+    /// Additional known copies of a chunk (e.g. a healed duplicate next to a corrupt pack).
+    alternates: HashMap<String, Vec<ChunkLocation>>,
     pack_cache: VecDeque<(String, Vec<u8>)>,
 }
 
@@ -66,6 +68,7 @@ impl ChunkStore {
             packs: HashMap::new(),
             missing_packs: Vec::new(),
             corrupt_indices: Vec::new(),
+            alternates: HashMap::new(),
             pack_cache: VecDeque::with_capacity(PACK_CACHE_CAPACITY),
         }
     }
@@ -169,16 +172,32 @@ impl ChunkStore {
     pub fn register_index(&mut self, index: PackIndex) {
         let pack_id = index.pack_id.clone();
         for entry in &index.entries {
-            self.locations.insert(
-                entry.hash.clone(),
-                ChunkLocation::Packed {
-                    pack_id: pack_id.clone(),
-                    offset: entry.offset,
-                    length: entry.length,
-                },
-            );
+            let new_loc = ChunkLocation::Packed {
+                pack_id: pack_id.clone(),
+                offset: entry.offset,
+                length: entry.length,
+            };
+            if let Some(old) = self.locations.insert(entry.hash.clone(), new_loc) {
+                self.alternates.entry(entry.hash.clone()).or_default().push(old);
+            }
         }
         self.packs.insert(pack_id, index);
+    }
+
+    /// Switch to another known copy of `hash` (the current one becomes an alternate).
+    /// Returns false if no alternate copy exists.
+    pub fn rotate_location(&mut self, hash: &str) -> bool {
+        let Some(alts) = self.alternates.get_mut(hash) else {
+            return false;
+        };
+        if alts.is_empty() {
+            return false;
+        }
+        let next = alts.remove(0);
+        if let Some(cur) = self.locations.insert(hash.to_string(), next) {
+            alts.push(cur);
+        }
+        true
     }
 
     pub fn contains(&self, hash: &str) -> bool {

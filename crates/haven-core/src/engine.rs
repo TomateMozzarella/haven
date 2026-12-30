@@ -2635,6 +2635,27 @@ async fn read_and_verify_chunk(
     master_key: Option<&MasterKey>,
     expected_hash: &str,
 ) -> Result<Vec<u8>> {
+    // Try every known copy of the chunk (a healed duplicate may coexist with a corrupt one).
+    let mut attempts = 0usize;
+    loop {
+        match read_and_verify_chunk_once(backend, chunk_store, master_key, expected_hash).await {
+            Ok(p) => return Ok(p),
+            Err(e) => {
+                attempts += 1;
+                if attempts > 8 || !chunk_store.rotate_location(expected_hash) {
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+async fn read_and_verify_chunk_once(
+    backend: &dyn StorageBackend,
+    chunk_store: &mut ChunkStore,
+    master_key: Option<&MasterKey>,
+    expected_hash: &str,
+) -> Result<Vec<u8>> {
     let blob = chunk_store.read_chunk_blob(backend, expected_hash).await?;
     let decrypted = if let Some(key) = master_key {
         key.decrypt(&blob)?
