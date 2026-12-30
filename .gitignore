@@ -24,3 +24,6 @@ Thumbs.db
 *.db
 *.db-shm
 *.db-wal
+
+# Review fixture database
+!crates/haven-core/tests/fixture06_clean/old.db
