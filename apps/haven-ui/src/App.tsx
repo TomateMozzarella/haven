@@ -1078,10 +1078,19 @@ export function App() {
                             onClick: async () => {
                               try {
                                 const r = await havenApi.verifyJob(job.id);
-                                notify(
-                                  r.ok ? `Verify OK (${r.chunks_checked} chunks)` : "Integrity error",
-                                  r.ok ? "ok" : "err"
-                                );
+                                if (r.empty_repository) {
+                                  notify(
+                                    lang === "de"
+                                      ? "Keine Sicherungen im Repository gefunden"
+                                      : "No backups found in repository",
+                                    "info"
+                                  );
+                                } else {
+                                  notify(
+                                    r.ok ? `Verify OK (${r.chunks_checked} chunks)` : "Integrity error",
+                                    r.ok ? "ok" : "err"
+                                  );
+                                }
                               } catch (e) {
                                 notify(e instanceof Error ? e.message : String(e), "err");
                               }
@@ -1093,9 +1102,16 @@ export function App() {
                             onClick: async () => {
                               try {
                                 const r = await havenApi.pruneJob(job.id);
-                                notify(
-                                  `Pruned ${r.snapshots_removed} snapshot(s) (${formatBytes(r.bytes_reclaimed)})`
-                                );
+                                if (r.deletion_errors && r.deletion_errors.length > 0) {
+                                  notify(
+                                    `Prune finished with ${r.deletion_errors.length} deletion error(s): ${r.deletion_errors[0]}`,
+                                    "err"
+                                  );
+                                } else {
+                                  notify(
+                                    `Pruned ${r.snapshots_removed} snapshot(s) (${formatBytes(r.bytes_reclaimed)})`
+                                  );
+                                }
                                 refreshAll();
                               } catch (e) {
                                 notify(e instanceof Error ? e.message : String(e), "err");

@@ -106,9 +106,12 @@ impl DaemonState {
             let mut map = self.cdp_watchers.lock().unwrap();
             map.clear();
         }
-        let Ok(jobs) = self.db.list_jobs() else {
+        let Ok((jobs, row_errors)) = self.db.list_jobs_resilient() else {
             return;
         };
+        for err in row_errors {
+            warn!(error = %err, "Skipping corrupt job row during CDP watcher sync");
+        }
         let rt = tokio::runtime::Handle::current();
         for job in jobs {
             if !job.enabled || job.backup_mode != BackupMode::Cdp {
@@ -255,6 +258,7 @@ impl DaemonState {
             .await;
             let duration_ms = timer.elapsed().as_millis() as u64;
 
+            let mut anomaly_check_failed = false;
             let prev_snap_files = if job.anomaly_detection_enabled {
                 let prev_id = state
                     .db
@@ -263,10 +267,18 @@ impl DaemonState {
                     .and_then(|list| list.into_iter().next())
                     .map(|s| s.id);
                 if let Some(pid) = prev_id {
-                    load_snapshot(&job, &pid)
-                        .await
-                        .map(|s| s.files)
-                        .unwrap_or_default()
+                    match load_snapshot(&job, &pid).await {
+                        Ok(s) => s.files,
+                        Err(e) => {
+                            anomaly_check_failed = true;
+                            let em = format!(
+                                "Anomaly baseline snapshot '{pid}' could not be loaded (blocking auto-prune): {e}"
+                            );
+                            warn!(job_id = %job.id, error = %e, "{em}");
+                            let _ = state.db.add_log("error", Some(&job.id), &em);
+                            Vec::new()
+                        }
+                    }
                 } else {
                     Vec::new()
                 }
@@ -312,6 +324,11 @@ impl DaemonState {
                         let rm = "3-2-1 replication did not complete — check secondary target";
                         let _ = state.db.add_log("warn", Some(&job.id), rm);
                         msg.push_str(&format!(" · {rm}"));
+                    }
+
+                    if anomaly_check_failed {
+                        run_status = RunStatus::Warning;
+                        msg.push_str(" · Anomaly baseline unreadable (auto-prune skipped)");
                     }
 
                     // Only refresh fast-skip file cache on clean, complete runs (H06).
@@ -424,6 +441,7 @@ impl DaemonState {
                 if should_prune
                     && verify_ok
                     && !anomaly_triggered
+                    && !anomaly_check_failed
                     && !had_partial_or_replica_issue
                     && !job.append_only
                 {
@@ -436,12 +454,23 @@ impl DaemonState {
                                     warn!(job_id = %job.id, error = %e, "Failed to update snapshot cache after prune");
                                 }
                             }
-                            let pm = format!(
-                                "Auto-prune: removed {} snapshot(s), reclaimed {} bytes",
-                                report.snapshots_removed, report.bytes_reclaimed
-                            );
-                            let _ = state.db.add_log("info", Some(&job.id), &pm);
-                            msg.push_str(&format!(" · {pm}"));
+                            if !report.deletion_errors.is_empty() {
+                                let pm = format!(
+                                    "Auto-prune completed with {} deletion error(s): {}",
+                                    report.deletion_errors.len(),
+                                    report.deletion_errors[0]
+                                );
+                                let _ = state.db.add_log("warn", Some(&job.id), &pm);
+                                msg.push_str(&format!(" · {pm}"));
+                                final_status = RunStatus::Warning;
+                            } else {
+                                let pm = format!(
+                                    "Auto-prune: removed {} snapshot(s), reclaimed {} bytes",
+                                    report.snapshots_removed, report.bytes_reclaimed
+                                );
+                                let _ = state.db.add_log("info", Some(&job.id), &pm);
+                                msg.push_str(&format!(" · {pm}"));
+                            }
                         }
                         Err(e) => {
                             let _ = state.db.add_log(
@@ -452,7 +481,12 @@ impl DaemonState {
                             final_status = RunStatus::Warning;
                         }
                     }
-                } else if should_prune && (!verify_ok || had_partial_or_replica_issue || anomaly_triggered) {
+                } else if should_prune
+                    && (!verify_ok
+                        || had_partial_or_replica_issue
+                        || anomaly_triggered
+                        || anomaly_check_failed)
+                {
                     let _ = state.db.add_log(
                         "warn",
                         Some(&job.id),
@@ -504,12 +538,29 @@ impl DaemonState {
                 runs.is_empty()
             };
 
-            let rerun_cdp = state.cdp_pending_rerun.lock().unwrap().remove(&job.id);
-            if rerun_cdp {
+            // S10: Re-check job enabled/power state before CDP follow-up and only clear pending flag after confirmed start.
+            let has_pending_cdp = state.cdp_pending_rerun.lock().unwrap().contains(&job.id);
+            if has_pending_cdp {
                 let st_cdp = Arc::clone(&state);
                 let jid_cdp = job.id.clone();
                 tokio::spawn(async move {
-                    let _ = st_cdp.spawn_backup_ex(jid_cdp, false);
+                    let Ok(latest_job) = st_cdp.db.get_job(&jid_cdp) else {
+                        st_cdp.cdp_pending_rerun.lock().unwrap().remove(&jid_cdp);
+                        return;
+                    };
+                    if !latest_job.enabled || latest_job.backup_mode != BackupMode::Cdp {
+                        st_cdp.cdp_pending_rerun.lock().unwrap().remove(&jid_cdp);
+                        return;
+                    }
+                    if (latest_job.performance.pause_on_battery && scheduler::is_on_battery())
+                        || (latest_job.performance.pause_on_metered
+                            && scheduler::is_metered_connection())
+                    {
+                        return;
+                    }
+                    if st_cdp.spawn_backup_ex(jid_cdp.clone(), false).is_ok() {
+                        st_cdp.cdp_pending_rerun.lock().unwrap().remove(&jid_cdp);
+                    }
                 });
             }
 
@@ -702,30 +753,24 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::TestTarget(mut target) => {
-            if let Ok(jobs) = state.db.list_jobs() {
+            // S03: Only merge redacted credentials when the target identity (host/url/bucket/account/username)
+            // matches an existing saved target; otherwise strip sentinels so wrong secrets are NEVER sent.
+            let mut matched_existing: Option<StorageTarget> = None;
+            if let Ok((jobs, _)) = state.db.list_jobs_resilient() {
                 for j in &jobs {
-                    let match_primary = std::mem::discriminant(&j.target) == std::mem::discriminant(&target);
-                    if match_primary {
-                        let candidate = target.clone();
-                        let mut merged = candidate;
-                        secrets::merge_redacted_target(&mut merged, Some(&j.target));
-                        if merged != target {
-                            target = merged;
-                            break;
-                        }
+                    if secrets::targets_same_identity(&target, &j.target) {
+                        matched_existing = Some(j.target.clone());
+                        break;
                     }
                     if let Some(ref rep) = j.replication_target {
-                        if std::mem::discriminant(rep) == std::mem::discriminant(&target) {
-                            let mut merged = target.clone();
-                            secrets::merge_redacted_target(&mut merged, Some(rep));
-                            if merged != target {
-                                target = merged;
-                                break;
-                            }
+                        if secrets::targets_same_identity(&target, rep) {
+                            matched_existing = Some(rep.clone());
+                            break;
                         }
                     }
                 }
             }
+            secrets::merge_redacted_target(&mut target, matched_existing.as_ref());
             match create_backend(&target) {
                 Ok(backend) => match backend.test_connection().await {
                     Ok(msg) => IpcResponse::success(msg),
@@ -820,7 +865,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
                 let _repo_guard = state.repo_lock(&job.target).await;
                 match delete_snapshot(&job, &snapshot_id).await {
                     Ok(()) => {
-                        if let Err(e) = state.db.delete_cached_snapshot(&snapshot_id) {
+                        if let Err(e) = state.db.delete_cached_snapshot(&job.id, &snapshot_id) {
                             warn!(snapshot_id = %snapshot_id, error = %e, "Failed to delete cached snapshot");
                         }
                         IpcResponse::success(true)
@@ -1228,6 +1273,21 @@ async fn main() -> Result<()> {
 
     let db = HavenDb::open(&db_path)?;
     let state = DaemonState::new(db);
+    // S11: Clean up any orphaned temporary decrypted mount staging directories left after a crash.
+    match state.mounts.cleanup_orphaned_mounts() {
+        Ok(n) if n > 0 => {
+            warn!(count = n, "Cleaned up orphaned mount staging directory(ies) from previous run");
+            let _ = state.db.add_log(
+                "warn",
+                None,
+                &format!("Cleaned up {n} orphaned temporary mount directory(ies) on startup"),
+            );
+        }
+        Err(e) => {
+            warn!(error = %e, "Failed to clean up orphaned mount staging directories");
+        }
+        _ => {}
+    }
     state.sync_cdp_watchers();
     info!(version = APP_VERSION, db = %db_path.display(), "Haven daemon (havend) starting");
 
@@ -1242,32 +1302,43 @@ async fn main() -> Result<()> {
                 let metered = scheduler::is_metered_connection();
                 let now_utc = Utc::now();
                 let now_local = chrono::Local::now();
-                if let Ok(jobs) = sched_state.db.list_jobs() {
-                    for job in jobs {
-                        if on_battery && job.performance.pause_on_battery {
-                            continue;
+                match sched_state.db.list_jobs_resilient() {
+                    Ok((jobs, row_errors)) => {
+                        for err in row_errors {
+                            warn!(error = %err, "Skipping corrupt job row during scheduler tick");
+                            let _ = sched_state.db.add_log("error", None, &err);
                         }
-                        if metered && job.performance.pause_on_metered {
-                            continue;
+                        for job in jobs {
+                            if on_battery && job.performance.pause_on_battery {
+                                continue;
+                            }
+                            if metered && job.performance.pause_on_metered {
+                                continue;
+                            }
+                            // Edge-triggered USB connect detection: only false -> true triggers (H37, S10).
+                            let usb_just_connected = if let StorageTarget::Local {
+                                ref path,
+                                ref usb_volume_label,
+                                trigger_on_connect: true,
+                            } = job.target
+                            {
+                                let is_present =
+                                    resolve_usb_target_path(path, usb_volume_label.as_deref()).is_some();
+                                let mut map = sched_state.usb_present.lock().unwrap();
+                                let prev = map.insert(job.id.clone(), is_present);
+                                prev == Some(false) && is_present
+                            } else {
+                                false
+                            };
+                            if scheduler::is_job_due_at(&job, now_utc, now_local, usb_just_connected) {
+                                // S10: USB plug-in runs are event-triggered and must not consume a Daily/Weekly slot.
+                                let is_scheduled = !usb_just_connected;
+                                let _ = sched_state.spawn_backup_ex(job.id, is_scheduled);
+                            }
                         }
-                        // Edge-triggered USB connect detection: only false -> true triggers (H37).
-                        let usb_just_connected = if let StorageTarget::Local {
-                            ref path,
-                            ref usb_volume_label,
-                            trigger_on_connect: true,
-                        } = job.target
-                        {
-                            let is_present =
-                                resolve_usb_target_path(path, usb_volume_label.as_deref()).is_some();
-                            let mut map = sched_state.usb_present.lock().unwrap();
-                            let prev = map.insert(job.id.clone(), is_present);
-                            prev == Some(false) && is_present
-                        } else {
-                            false
-                        };
-                        if scheduler::is_job_due_at(&job, now_utc, now_local, usb_just_connected) {
-                            let _ = sched_state.spawn_backup_ex(job.id, true);
-                        }
+                    }
+                    Err(e) => {
+                        error!(error = %e, "Scheduler failed to read jobs table");
                     }
                 }
             }

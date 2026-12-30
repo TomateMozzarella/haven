@@ -71,7 +71,7 @@ async fn h01_verify_detects_swapped_chunks_and_flags_empty_repo() {
     let empty_job = plain_job(&src, &repo);
     let empty_rep = verify_repository(&empty_job).await.unwrap();
     assert!(empty_rep.empty_repository);
-    assert!(empty_rep.ok);
+    assert!(!empty_rep.ok);
 
     let data_a = b"alpha-content-0123456789";
     let data_b = b"bravo-content-9876543210";
@@ -223,6 +223,7 @@ async fn h06_empty_dir_succeeds_and_small_snapshot_disappearance_triggers_anomal
         modified_nsec: 0,
         inode: None,
         ctime_unix: None,
+        ctime_nsec: 0,
         permissions: 0o644,
         chunks: vec!["h1".into()],
         file_hash: Some("h1".into()),
@@ -396,6 +397,7 @@ async fn h15_h16_restore_blocks_traversal_symlink_escape_strips_suid_and_preserv
             modified_nsec: 0,
             inode: None,
             ctime_unix: None,
+            ctime_nsec: 0,
             permissions: 0o4755,
             chunks: vec![hash.clone()],
             file_hash: Some(hash.clone()),
@@ -833,3 +835,173 @@ fn h37_usb_label_does_not_fall_back_and_linux_subpath_preserves_nesting() {
         assert_eq!(sub, PathBuf::from("haven/pc1/daily"));
     }
 }
+
+#[tokio::test]
+async fn s01_corrupt_lock_blocks_read_and_write_fail_closed() {
+    let t = tempdir().unwrap();
+    let src = t.path().join("src");
+    let repo = t.path().join("repo");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), b"hello").unwrap();
+    let job = plain_job(&src, &repo);
+    let snap = run_backup(&job, RunControl::new(), None).await.unwrap();
+
+    // Inject a corrupt lock file; both write (backup/prune) and read (verify/restore) must fail closed.
+    fs::create_dir_all(repo.join("locks")).unwrap();
+    fs::write(repo.join("locks/exclusive-corrupt.lock"), b"{broken json").unwrap();
+
+    assert!(run_backup(&job, RunControl::new(), None).await.is_err());
+    assert!(prune_repository(&job).await.is_err());
+    assert!(verify_repository(&job).await.is_err());
+    assert!(restore_snapshot(
+        &job,
+        &RestoreRequest {
+            job_id: job.id.clone(),
+            snapshot_id: snap.id.clone(),
+            paths: vec![],
+            destination: pstr(&t.path().join("out")),
+            conflict: ConflictStrategy::Overwrite,
+            restore_to_original: false,
+        }
+    )
+    .await
+    .is_err());
+}
+
+#[test]
+fn s03_redacted_target_secret_never_leaks_across_changed_endpoint() {
+    let saved = StorageTarget::WebDav {
+        url: "https://dav-a.example.com/haven".into(),
+        username: Some("alice".into()),
+        password: Some("secret-A".into()),
+    };
+    let mut same_target = StorageTarget::WebDav {
+        url: "https://dav-a.example.com/haven".into(),
+        username: Some("alice".into()),
+        password: Some(haven_core::secrets::SECRET_REDACTED_SENTINEL.into()),
+    };
+    haven_core::secrets::merge_redacted_target(&mut same_target, Some(&saved));
+    if let StorageTarget::WebDav { password, .. } = same_target {
+        assert_eq!(password.as_deref(), Some("secret-A"));
+    } else {
+        panic!("expected WebDav");
+    }
+
+    // Changing the endpoint URL must clear the sentinel instead of copying secret-A!
+    let mut different_host = StorageTarget::WebDav {
+        url: "https://evil.example.com/haven".into(),
+        username: Some("alice".into()),
+        password: Some(haven_core::secrets::SECRET_REDACTED_SENTINEL.into()),
+    };
+    haven_core::secrets::merge_redacted_target(&mut different_host, Some(&saved));
+    if let StorageTarget::WebDav { password, .. } = different_host {
+        assert!(password.is_none());
+    } else {
+        panic!("expected WebDav");
+    }
+}
+
+#[test]
+fn s04_clone_rejects_disk_and_own_partition_pair() {
+    let inv = vec![DiskInfo {
+        id: r"\\.\PhysicalDrive1".into(),
+        model: "Data SSD".into(),
+        serial: "DATA-123".into(),
+        size_bytes: 500_000_000_000,
+        is_system_disk: false,
+        is_removable: false,
+        bus_type: "NVMe".into(),
+        partition_style: "GPT".into(),
+        partitions: vec![PartitionInfo {
+            id: r"\\.\E:".into(),
+            number: 1,
+            label: "Data".into(),
+            filesystem: "NTFS".into(),
+            mount_point: Some("E:\\".into()),
+            size_bytes: 499_000_000_000,
+            used_bytes: None,
+            offset_bytes: 1_048_576,
+            is_boot: false,
+        }],
+    }];
+    assert!(haven_core::disks::check_clone_source_target_distinct(
+        r"\\.\PhysicalDrive1",
+        r"\\.\E:",
+        &inv
+    )
+    .is_err());
+    assert!(haven_core::disks::check_clone_source_target_distinct(
+        r"\\.\E:",
+        r"\\.\PhysicalDrive1",
+        &inv
+    )
+    .is_err());
+    assert!(haven_core::disks::check_clone_source_target_distinct(
+        r"\\.\PhysicalDrive1",
+        r"\\.\PhysicalDrive2",
+        &inv
+    )
+    .is_ok());
+}
+
+#[test]
+fn s09_s13_resilient_jobs_warning_state_and_non_destructive_import() {
+    let t = tempdir().unwrap();
+    let db_path = t.path().join("haven.db");
+    let db = HavenDb::open(&db_path).unwrap();
+
+    let src = t.path().join("src");
+    let repo = t.path().join("repo");
+    fs::create_dir(&src).unwrap();
+    let mut job = plain_job(&src, &repo);
+    job.enabled = true;
+    db.upsert_job(&job).unwrap();
+
+    // R04: Warning status must NOT advance last_success_at or last_scheduled_run_at.
+    let now = Utc::now();
+    db.update_job_run_state(&job.id, now, RunStatus::Warning, true)
+        .unwrap();
+    let after_warn = db.get_job(&job.id).unwrap();
+    assert!(after_warn.last_success_at.is_none());
+    assert!(after_warn.last_scheduled_run_at.is_none());
+
+    // S13: Importing a bundle containing a colliding job ID must NOT overwrite the existing active job!
+    let exported = db.export_bundle(false, true, false, None).unwrap();
+    let imported_count = db.import_bundle(&exported, None).unwrap();
+    assert_eq!(imported_count, 1);
+    let existing = db.get_job(&job.id).unwrap();
+    assert!(existing.enabled, "existing active job must remain enabled");
+    let all_jobs = db.list_jobs().unwrap();
+    assert_eq!(all_jobs.len(), 2);
+    assert!(all_jobs.iter().any(|j| j.id != job.id && !j.enabled && j.name.contains("(Imported)")));
+
+    // S09: One corrupt row in `jobs` must not prevent `list_jobs_resilient` from returning healthy jobs.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, json, updated_at) VALUES ('corrupt-id', '{not-json', '2026-12-30T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+    let (healthy, errs) = db.list_jobs_resilient().unwrap();
+    assert_eq!(healthy.len(), 2);
+    assert_eq!(errs.len(), 1);
+}
+
+#[test]
+fn s11_orphan_mount_cleanup_removes_stale_staging_dirs() {
+    let t = tempdir().unwrap();
+    let orphan = t.path().join("mount-deadbeef");
+    fs::create_dir(&orphan).unwrap();
+    let f = orphan.join("secret.txt");
+    fs::write(&f, b"plaintext").unwrap();
+    let mut perms = fs::metadata(&f).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&f, perms).unwrap();
+
+    let cleaned = SnapshotMountManager::cleanup_orphaned_mounts_in(t.path()).unwrap();
+    assert_eq!(cleaned, 1);
+    assert!(!orphan.exists());
+}
+

@@ -360,10 +360,155 @@ fn merge_opt(incoming: &mut Option<String>, existing: Option<&str>) {
     }
 }
 
+/// Check whether two storage targets refer to the exact same endpoint/account identity so
+/// redacted credential sentinels are NEVER reused across different servers, buckets, or accounts (S03).
+pub fn targets_same_identity(a: &StorageTarget, b: &StorageTarget) -> bool {
+    match (a, b) {
+        (
+            StorageTarget::Local {
+                path: p1,
+                usb_volume_label: u1,
+                ..
+            },
+            StorageTarget::Local {
+                path: p2,
+                usb_volume_label: u2,
+                ..
+            },
+        ) => p1.trim().eq_ignore_ascii_case(p2.trim()) && u1 == u2,
+        (
+            StorageTarget::Smb {
+                share_path: s1,
+                username: u1,
+                domain: d1,
+                ..
+            },
+            StorageTarget::Smb {
+                share_path: s2,
+                username: u2,
+                domain: d2,
+                ..
+            },
+        ) => {
+            s1.trim().eq_ignore_ascii_case(s2.trim())
+                && u1 == u2
+                && d1 == d2
+        }
+        (
+            StorageTarget::Sftp {
+                host: h1,
+                port: p1,
+                username: u1,
+                ..
+            },
+            StorageTarget::Sftp {
+                host: h2,
+                port: p2,
+                username: u2,
+                ..
+            },
+        ) => h1.trim().eq_ignore_ascii_case(h2.trim()) && p1 == p2 && u1.trim() == u2.trim(),
+        (
+            StorageTarget::S3 {
+                endpoint: e1,
+                region: r1,
+                bucket: b1,
+                access_key_id: k1,
+                ..
+            },
+            StorageTarget::S3 {
+                endpoint: e2,
+                region: r2,
+                bucket: b2,
+                access_key_id: k2,
+                ..
+            },
+        ) => {
+            e1.trim().eq_ignore_ascii_case(e2.trim())
+                && r1.trim().eq_ignore_ascii_case(r2.trim())
+                && b1.trim() == b2.trim()
+                && k1.trim() == k2.trim()
+        }
+        (
+            StorageTarget::WebDav {
+                url: u1,
+                username: n1,
+                ..
+            },
+            StorageTarget::WebDav {
+                url: u2,
+                username: n2,
+                ..
+            },
+        ) => u1.trim().eq_ignore_ascii_case(u2.trim()) && n1 == n2,
+        (
+            StorageTarget::Rclone {
+                remote: r1,
+                path: p1,
+                ..
+            },
+            StorageTarget::Rclone {
+                remote: r2,
+                path: p2,
+                ..
+            },
+        ) => r1.trim() == r2.trim() && p1.trim() == p2.trim(),
+        (
+            StorageTarget::AzureBlob {
+                account: a1,
+                container: c1,
+                ..
+            },
+            StorageTarget::AzureBlob {
+                account: a2,
+                container: c2,
+                ..
+            },
+        ) => a1.trim().eq_ignore_ascii_case(a2.trim()) && c1.trim() == c2.trim(),
+        _ => false,
+    }
+}
+
+fn clear_sentinel_opt(opt: &mut Option<String>) {
+    if opt.as_deref() == Some(SECRET_REDACTED_SENTINEL) {
+        *opt = None;
+    }
+}
+
+fn clear_target_sentinels(target: &mut StorageTarget) {
+    match target {
+        StorageTarget::Local { .. } | StorageTarget::Rclone { .. } => {}
+        StorageTarget::Smb { password, .. }
+        | StorageTarget::Sftp { password, .. }
+        | StorageTarget::WebDav { password, .. } => clear_sentinel_opt(password),
+        StorageTarget::S3 {
+            secret_access_key, ..
+        } => {
+            if secret_access_key == SECRET_REDACTED_SENTINEL {
+                secret_access_key.clear();
+            }
+        }
+        StorageTarget::AzureBlob {
+            sas_token,
+            shared_key,
+            ..
+        } => {
+            clear_sentinel_opt(sas_token);
+            clear_sentinel_opt(shared_key);
+        }
+    }
+}
+
 pub fn merge_redacted_target(incoming: &mut StorageTarget, existing: Option<&StorageTarget>) {
     let Some(ex) = existing else {
+        clear_target_sentinels(incoming);
         return;
     };
+    // S03: Refuse to copy stored secrets if the endpoint, host, bucket, account, or username changed!
+    if !targets_same_identity(incoming, ex) {
+        clear_target_sentinels(incoming);
+        return;
+    }
     match (incoming, ex) {
         (
             StorageTarget::Smb { password: inc, .. },
@@ -418,6 +563,12 @@ pub fn merge_redacted_job(incoming: &BackupJob, existing: Option<&BackupJob>) ->
         merge_redacted_target(&mut out.target, Some(&ex.target));
         if let Some(ref mut rep) = out.replication_target {
             merge_redacted_target(rep, ex.replication_target.as_ref());
+        }
+    } else {
+        clear_sentinel_opt(&mut out.passphrase);
+        clear_target_sentinels(&mut out.target);
+        if let Some(ref mut rep) = out.replication_target {
+            clear_target_sentinels(rep);
         }
     }
     out

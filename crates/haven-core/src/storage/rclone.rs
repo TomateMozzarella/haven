@@ -165,20 +165,14 @@ impl StorageBackend for RcloneBackend {
         if out.status.success() {
             return Ok(true);
         }
-        let code = out.status.code();
-        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
-        if matches!(code, Some(3) | Some(4))
-            || stderr.contains("object not found")
-            || stderr.contains("directory not found")
-            || stderr.contains("not found")
-            || stderr.contains("doesn't exist")
-        {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if is_rclone_not_found(out.status.code(), &stderr, true) {
             Ok(false)
         } else {
             Err(HavenError::Storage(format!(
                 "rclone lsjson --stat '{target}' failed ({}): {}",
                 out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
+                stderr.trim()
             )))
         }
     }
@@ -191,11 +185,11 @@ impl StorageBackend for RcloneBackend {
             HavenError::Storage(format!("Failed to launch rclone deletefile: {e}"))
         })?;
         if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
-            if !stderr.contains("not found") && !stderr.contains("doesn't exist") {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !is_rclone_not_found(out.status.code(), &stderr, true) {
                 return Err(HavenError::Storage(format!(
                     "rclone deletefile '{target}' failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
+                    stderr.trim()
                 )));
             }
         }
@@ -213,17 +207,13 @@ impl StorageBackend for RcloneBackend {
             .map_err(|e| HavenError::Storage(format!("Failed to launch rclone lsjson: {e}")))?;
 
         if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
-            if matches!(out.status.code(), Some(3))
-                || stderr.contains("directory not found")
-                || stderr.contains("not found")
-                || stderr.contains("doesn't exist")
-            {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if is_rclone_not_found(out.status.code(), &stderr, false) {
                 return Ok(Vec::new());
             }
             return Err(HavenError::Storage(format!(
                 "rclone lsjson '{target}' failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                stderr.trim()
             )));
         }
 
@@ -258,6 +248,27 @@ impl StorageBackend for RcloneBackend {
             .unwrap_or_else(|| "rclone".into());
         Ok(format!("Connected via {ver} to {root}"))
     }
+}
+
+/// Strictly distinguish true remote object/directory absence from config, auth, or remote errors (S07).
+pub(crate) fn is_rclone_not_found(exit_code: Option<i32>, stderr: &str, allow_file_code: bool) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("didn't find section")
+        || lower.contains("config file")
+        || lower.contains("failed to create file system")
+        || lower.contains("unknown remote")
+        || lower.contains("not found in config")
+        || lower.contains("unauthorized")
+        || lower.contains("access denied")
+        || lower.contains("permission denied")
+    {
+        return false;
+    }
+    if exit_code == Some(3) || (allow_file_code && exit_code == Some(4)) {
+        return true;
+    }
+    lower.contains("directory not found")
+        || (allow_file_code && lower.contains("object not found"))
 }
 
 #[cfg(test)]

@@ -158,6 +158,7 @@ mod tests {
             modified_nsec: 0,
             inode: None,
             ctime_unix: None,
+            ctime_nsec: 0,
             permissions: 0o644,
             chunks: vec![hash.into()],
             file_hash: Some(hash.into()),

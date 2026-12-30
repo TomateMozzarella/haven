@@ -115,7 +115,7 @@ export function HelpAboutModal({
                 {t.helpAbout}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Haven v{daemonStatus?.version ?? "0.7.0"} · Rust + Tauri 2 · GPL-3.0
+                Haven v{daemonStatus?.version ?? "0.8.0"} · Rust + Tauri 2 · GPL-3.0
               </p>
             </div>
           </div>

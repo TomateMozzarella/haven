@@ -209,8 +209,12 @@ export function DisksView({
       onToast(
         "success",
         isDe
-          ? `Laufwerk geklont (${formatBytes(rep.bytes_copied)}, BLAKE3 verifiziert).`
-          : `Disk cloned (${formatBytes(rep.bytes_copied)}, BLAKE3 verified).`
+          ? rep.verified
+            ? `Laufwerk geklont (${formatBytes(rep.bytes_copied)}, BLAKE3 verifiziert).`
+            : `Laufwerk geklont (${formatBytes(rep.bytes_copied)}, nicht verifiziert).`
+          : rep.verified
+            ? `Disk cloned (${formatBytes(rep.bytes_copied)}, BLAKE3 verified).`
+            : `Disk cloned (${formatBytes(rep.bytes_copied)}, unverified).`
       );
     } catch (e) {
       onToast("error", String(e));

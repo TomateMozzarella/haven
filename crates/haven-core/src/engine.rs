@@ -31,7 +31,10 @@ use crate::vss::VssGuard;
 
 const REPO_HEADER_KEY: &str = "repo.json";
 const REPO_POLICY_KEY: &str = "repo_policy.json";
-const LOCK_STALE_SECS: i64 = 6 * 3600;
+const LOCK_ACQUIRE_KEY: &str = "locks/_acquire.lock";
+const LOCK_LEASE_STALE_SECS: i64 = 10 * 60;
+const LOCK_RENEW_INTERVAL_SECS: u64 = 60;
+const ACQUIRE_LOCK_STALE_SECS: i64 = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct RepoPolicy {
@@ -44,54 +47,185 @@ struct RepoLockInfo {
     kind: String,
     owner: String,
     created_at: chrono::DateTime<Utc>,
+    #[serde(default)]
+    updated_at: Option<chrono::DateTime<Utc>>,
 }
 
-/// Cooperative cross-process repository lock guard (H13).
+impl RepoLockInfo {
+    fn last_heartbeat(&self) -> chrono::DateTime<Utc> {
+        self.updated_at.unwrap_or(self.created_at)
+    }
+}
+
+/// Strictly read-only check that no active exclusive lock is held on the repository (S01).
+/// Never writes or creates any file/directory on the backend.
+async fn ensure_no_exclusive_lock_read_only(backend: &dyn StorageBackend) -> Result<()> {
+    let now = Utc::now();
+    let existing = backend.list("locks").await?;
+    for lock_key in existing {
+        if !lock_key.ends_with(".lock") || lock_key == LOCK_ACQUIRE_KEY {
+            continue;
+        }
+        let raw = backend.get(&lock_key).await.map_err(|e| {
+            HavenError::RepositoryError(format!(
+                "Cannot read active repository lock '{lock_key}': {e}"
+            ))
+        })?;
+        let info: RepoLockInfo = serde_json::from_slice(&raw).map_err(|e| {
+            HavenError::RepositoryError(format!(
+                "Unreadable/corrupt repository lock '{lock_key}' (refusing to ignore): {e}"
+            ))
+        })?;
+        let age_secs = now.signed_duration_since(info.last_heartbeat()).num_seconds();
+        if age_secs > LOCK_LEASE_STALE_SECS {
+            continue;
+        }
+        if info.kind == "exclusive" {
+            return Err(HavenError::RepositoryError(format!(
+                "Repository is currently locked by an exclusive operation (lock: {lock_key})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Atomic cross-process repository lock guard with renewable lease heartbeat and explicit release (S01).
 struct RepoLockGuard {
     backend: Arc<dyn StorageBackend>,
     key: String,
+    released: Arc<AtomicBool>,
+    heartbeat: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl RepoLockGuard {
     async fn acquire(backend: Arc<dyn StorageBackend>, exclusive: bool) -> Result<Self> {
-        let now = Utc::now();
-        let existing = backend.list("locks").await?;
-        for lock_key in existing {
-            if !lock_key.ends_with(".lock") {
-                continue;
+        let acquire_payload = serde_json::to_vec(&RepoLockInfo {
+            kind: "acquire".into(),
+            owner: format!("pid-{}", std::process::id()),
+            created_at: Utc::now(),
+            updated_at: Some(Utc::now()),
+        })?;
+        let mut acquired_gate = false;
+        for attempt in 0..40 {
+            if backend.put_if_absent(LOCK_ACQUIRE_KEY, acquire_payload.clone()).await? {
+                acquired_gate = true;
+                break;
             }
-            let Ok(raw) = backend.get(&lock_key).await else {
-                continue;
-            };
-            let Ok(info) = serde_json::from_slice::<RepoLockInfo>(&raw) else {
-                continue;
-            };
-            let age_secs = now.signed_duration_since(info.created_at).num_seconds();
-            if age_secs > LOCK_STALE_SECS {
-                let _ = backend.delete(&lock_key).await;
-                continue;
+            if let Ok(raw) = backend.get(LOCK_ACQUIRE_KEY).await {
+                if let Ok(info) = serde_json::from_slice::<RepoLockInfo>(&raw) {
+                    if Utc::now()
+                        .signed_duration_since(info.last_heartbeat())
+                        .num_seconds()
+                        > ACQUIRE_LOCK_STALE_SECS
+                    {
+                        let _ = backend.delete(LOCK_ACQUIRE_KEY).await;
+                    }
+                }
             }
-            if exclusive || info.kind == "exclusive" {
+            tokio::time::sleep(Duration::from_millis(25 + (attempt % 5) * 15)).await;
+        }
+        if !acquired_gate {
+            return Err(HavenError::RepositoryError(
+                "Timed out waiting for atomic repository lock gate".into(),
+            ));
+        }
+
+        let result: Result<(String, RepoLockInfo)> = async {
+            let now = Utc::now();
+            let existing = backend.list("locks").await?;
+            for lock_key in existing {
+                if !lock_key.ends_with(".lock") || lock_key == LOCK_ACQUIRE_KEY {
+                    continue;
+                }
+                let raw = backend.get(&lock_key).await.map_err(|e| {
+                    HavenError::RepositoryError(format!(
+                        "Cannot inspect repository lock '{lock_key}': {e}"
+                    ))
+                })?;
+                let info: RepoLockInfo = serde_json::from_slice(&raw).map_err(|e| {
+                    HavenError::RepositoryError(format!(
+                        "Corrupt repository lock '{lock_key}' (fail-closed): {e}"
+                    ))
+                })?;
+                let age_secs = now.signed_duration_since(info.last_heartbeat()).num_seconds();
+                if age_secs > LOCK_LEASE_STALE_SECS {
+                    let _ = backend.delete(&lock_key).await;
+                    continue;
+                }
+                if exclusive || info.kind == "exclusive" {
+                    return Err(HavenError::RepositoryError(format!(
+                        "Repository is currently locked by another {} operation (lock: {lock_key})",
+                        info.kind
+                    )));
+                }
+            }
+            let kind = if exclusive { "exclusive" } else { "writer" };
+            let key = format!("locks/{kind}-{}.lock", Uuid::new_v4().simple());
+            let info = RepoLockInfo {
+                kind: kind.to_string(),
+                owner: format!("pid-{}", std::process::id()),
+                created_at: now,
+                updated_at: Some(now),
+            };
+            let created = backend.put_if_absent(&key, serde_json::to_vec(&info)?).await?;
+            if !created {
                 return Err(HavenError::RepositoryError(format!(
-                    "Repository is currently locked by another {} operation (lock: {lock_key})",
-                    info.kind
+                    "Lock file collision for '{key}'"
                 )));
             }
+            Ok((key, info))
         }
-        let kind = if exclusive { "exclusive" } else { "writer" };
-        let key = format!("locks/{kind}-{}.lock", Uuid::new_v4().simple());
-        let info = RepoLockInfo {
-            kind: kind.to_string(),
-            owner: format!("pid-{}", std::process::id()),
-            created_at: now,
-        };
-        backend.put(&key, serde_json::to_vec(&info)?).await?;
-        Ok(Self { backend, key })
+        .await;
+
+        let _ = backend.delete(LOCK_ACQUIRE_KEY).await;
+        let (key, info) = result?;
+
+        let released = Arc::new(AtomicBool::new(false));
+        let hb_backend = Arc::clone(&backend);
+        let hb_key = key.clone();
+        let hb_released = Arc::clone(&released);
+        let heartbeat = tokio::spawn(async move {
+            let mut info = info;
+            let mut interval = tokio::time::interval(Duration::from_secs(LOCK_RENEW_INTERVAL_SECS));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                if hb_released.load(Ordering::SeqCst) {
+                    break;
+                }
+                info.updated_at = Some(Utc::now());
+                if let Ok(raw) = serde_json::to_vec(&info) {
+                    let _ = hb_backend.put(&hb_key, raw).await;
+                }
+            }
+        });
+
+        Ok(Self {
+            backend,
+            key,
+            released,
+            heartbeat: Some(heartbeat),
+        })
+    }
+
+    async fn release(mut self) {
+        self.released.store(true, Ordering::SeqCst);
+        if let Some(hb) = self.heartbeat.take() {
+            hb.abort();
+        }
+        let _ = self.backend.delete(&self.key).await;
     }
 }
 
 impl Drop for RepoLockGuard {
     fn drop(&mut self) {
+        let already = self.released.swap(true, Ordering::SeqCst);
+        if let Some(hb) = self.heartbeat.take() {
+            hb.abort();
+        }
+        if already {
+            return;
+        }
         let backend = Arc::clone(&self.backend);
         let key = self.key.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -253,12 +387,35 @@ fn normalize_for_overlap(path: &Path) -> PathBuf {
     base
 }
 
-fn paths_overlap(source: &Path, target: &Path) -> bool {
-    let s = source.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
-    let t = target.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    let sa = normalize_path_key(a);
+    let sb = normalize_path_key(b);
+    sa == sb
+        || sb.starts_with(&format!("{sa}/"))
+        || sa.starts_with(&format!("{sb}/"))
+}
+
+pub(crate) fn normalize_source_root(path: &Path) -> String {
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    normalize_path_key(&canon)
+}
+
+fn normalize_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let stripped = raw
+        .strip_prefix("//?/UNC/")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| raw.strip_prefix("//?/").map(str::to_string))
+        .unwrap_or(raw);
+    let trimmed = stripped.trim_end_matches('/').to_string();
     #[cfg(windows)]
-    let (s, t) = (s.to_ascii_lowercase(), t.to_ascii_lowercase());
-    t == s || t.starts_with(&format!("{s}/"))
+    {
+        trimmed.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed
+    }
 }
 
 /// Strictly read-only repository open — NEVER creates or modifies `repo.json` (H09).
@@ -292,7 +449,7 @@ async fn open_repo_read_only(
     Ok(None)
 }
 
-/// Open an existing repository or exclusively initialize a new empty repository header (H09, H33).
+/// Open an existing repository or exclusively initialize a new empty repository header (H09, H33, S01).
 async fn open_or_init_repo_for_write(
     backend: &dyn StorageBackend,
     job: &BackupJob,
@@ -340,8 +497,14 @@ async fn open_or_init_repo_for_write(
         }
         let (header, key) = MasterKey::create_repo_header(passphrase, job.cipher)?;
         let raw = serde_json::to_vec_pretty(&header)?;
-        backend.put(REPO_HEADER_KEY, raw).await?;
-        Some(key)
+        // S01: Use conditional `put_if_absent` so concurrent writers can never overwrite `repo.json`.
+        if backend.put_if_absent(REPO_HEADER_KEY, raw).await? {
+            Some(key)
+        } else {
+            let existing_raw = backend.get(REPO_HEADER_KEY).await?;
+            let existing_hdr: RepoKeyHeader = serde_json::from_slice(&existing_raw)?;
+            Some(MasterKey::unlock_repo_header(passphrase, &existing_hdr)?)
+        }
     } else {
         None
     };
@@ -470,16 +633,19 @@ struct DiscoveredFile {
     abs_path: PathBuf,
     rel_path: String,
     source_root: String,
+    vss_active: bool,
     is_dir: bool,
     size: u64,
     modified_unix: i64,
     modified_nsec: u32,
     inode: Option<u64>,
     ctime_unix: Option<i64>,
+    ctime_nsec: u32,
     permissions: u32,
     symlink_target: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn can_fast_skip(
     cached: &CachedFileEntry,
     size: u64,
@@ -487,6 +653,7 @@ fn can_fast_skip(
     modified_nsec: u32,
     inode: Option<u64>,
     ctime_unix: Option<i64>,
+    ctime_nsec: u32,
     source_root: &str,
 ) -> bool {
     // Racily-clean guard for filesystems with coarse 1-second timestamp resolution.
@@ -501,17 +668,23 @@ fn can_fast_skip(
         return false;
     }
     if let Some(ref cached_root) = cached.source_root {
-        if cached_root != source_root {
+        if normalize_path_key(Path::new(cached_root)) != source_root {
             return false;
         }
+    }
+    // R10: Require verifiable change-time (Unix ctime+nsec or Windows NTFS 100ns ChangeTime).
+    // If either side lacks ctime, refuse fast-skip and re-read content safely.
+    let (Some(old_ct), Some(new_ct)) = (cached.ctime_unix, ctime_unix) else {
+        return false;
+    };
+    if old_ct != new_ct || cached.ctime_nsec != ctime_nsec {
+        return false;
+    }
+    if ctime_nsec == 0 && (now_unix - new_ct).abs() <= 2 {
+        return false;
     }
     if let (Some(old_ino), Some(new_ino)) = (cached.inode, inode) {
         if old_ino != new_ino {
-            return false;
-        }
-    }
-    if let (Some(old_ct), Some(new_ct)) = (cached.ctime_unix, ctime_unix) {
-        if old_ct != new_ct {
             return false;
         }
     }
@@ -575,8 +748,22 @@ pub async fn run_backup_with_run_id(
     }
 
     let backend = create_backend(&job.target)?;
-    let _repo_lock = RepoLockGuard::acquire(Arc::clone(&backend), false).await?;
-    let master_key = open_or_init_repo_for_write(backend.as_ref(), job).await?;
+    let repo_lock = RepoLockGuard::acquire(Arc::clone(&backend), false).await?;
+    let res = run_backup_locked(job, ctx, run_id, control, on_progress, backend.as_ref(), started).await;
+    repo_lock.release().await;
+    res
+}
+
+async fn run_backup_locked(
+    job: &BackupJob,
+    ctx: BackupContext<'_>,
+    run_id: String,
+    control: Arc<RunControl>,
+    on_progress: Option<ProgressCallback>,
+    backend: &dyn StorageBackend,
+    started: Instant,
+) -> Result<Snapshot> {
+    let master_key = open_or_init_repo_for_write(backend, job).await?;
     let filter = PathFilter::build_with_advanced(
         &job.include_patterns,
         &job.exclude_patterns,
@@ -590,7 +777,7 @@ pub async fn run_backup_with_run_id(
         resolve_backup_chain(job, ctx.previous_snapshots);
 
     // Load unified ChunkStore (ONLY packs whose backing `.pack` file physically exists!).
-    let mut chunk_store = ChunkStore::load(backend.as_ref(), master_key.as_ref()).await?;
+    let mut chunk_store = ChunkStore::load(backend, master_key.as_ref()).await?;
     let mut pack_writer = PackWriter::new();
 
     if let Some(ref cb) = on_progress {
@@ -621,12 +808,10 @@ pub async fn run_backup_with_run_id(
     for (src_idx, src) in job.sources.iter().enumerate() {
         control.check_point().await?;
         let src_path = PathBuf::from(src);
-        let src_canon_str = std::fs::canonicalize(&src_path)
-            .unwrap_or_else(|_| src_path.clone())
-            .to_string_lossy()
-            .to_string();
+        let src_norm = normalize_source_root(&src_path);
         let vss = VssGuard::acquire(&src_path, job.performance.use_vss);
-        let walk_root = if vss.is_active() {
+        let vss_active = vss.is_active();
+        let walk_root = if vss_active {
             vss.resolve_path(&src_path)
         } else {
             src_path.clone()
@@ -638,6 +823,7 @@ pub async fn run_backup_with_run_id(
             let meta = std::fs::metadata(&walk_root)?;
             let size = meta.len();
             let (modified_unix, modified_nsec) = meta_mtime_parts(&meta);
+            let (inode, ctime_unix, ctime_nsec) = meta_file_identity(&walk_root, &meta);
             if filter
                 .exclude_reason_for(&walk_root, Path::new(&root_label), Some(size))
                 .is_none()
@@ -646,13 +832,15 @@ pub async fn run_backup_with_run_id(
                 discovered.push(DiscoveredFile {
                     abs_path: walk_root,
                     rel_path: root_label,
-                    source_root: src_canon_str,
+                    source_root: src_norm,
+                    vss_active,
                     is_dir: false,
                     size,
                     modified_unix,
                     modified_nsec,
-                    inode: meta_inode(&meta),
-                    ctime_unix: meta_ctime(&meta),
+                    inode,
+                    ctime_unix,
+                    ctime_nsec,
                     permissions: meta_mode(&meta),
                     symlink_target: None,
                 });
@@ -734,17 +922,24 @@ pub async fn run_backup_with_run_id(
                 None
             };
             let (modified_unix, modified_nsec) = meta_mtime_parts(&meta);
+            let (inode, ctime_unix, ctime_nsec) = if is_dir || symlink_target.is_some() {
+                (None, None, 0)
+            } else {
+                meta_file_identity(p, &meta)
+            };
             scan_bytes = scan_bytes.saturating_add(size);
             discovered.push(DiscoveredFile {
                 abs_path: p.to_path_buf(),
                 rel_path: snap_path,
-                source_root: src_canon_str.clone(),
+                source_root: src_norm.clone(),
+                vss_active,
                 is_dir,
                 size,
                 modified_unix,
                 modified_nsec,
-                inode: meta_inode(&meta),
-                ctime_unix: meta_ctime(&meta),
+                inode,
+                ctime_unix,
+                ctime_nsec,
                 permissions: meta_mode(&meta),
                 symlink_target,
             });
@@ -783,11 +978,13 @@ pub async fn run_backup_with_run_id(
     let mut reused_chunks: u64 = 0;
     let mut entries: Vec<FileEntry> = Vec::with_capacity(discovered.len());
     let mut seen_this_run: HashSet<String> = HashSet::new();
+    let mut verified_existing: HashSet<String> = HashSet::new();
 
     let comp_level = job.performance.compression_level;
     let adaptive_comp = job.performance.adaptive_compression;
-    let use_fast_skip = effective_mode != BackupMode::Full;
-    let has_vss_active = _vss_guards.iter().any(|g| g.is_active());
+    let verify_before_reuse = effective_mode == BackupMode::Full;
+    let use_fast_skip =
+        effective_mode != BackupMode::Full && !job.performance.strict_content_verify;
 
     for item in discovered {
         control.check_point().await?;
@@ -801,6 +998,7 @@ pub async fn run_backup_with_run_id(
                 modified_nsec: item.modified_nsec,
                 inode: item.inode,
                 ctime_unix: item.ctime_unix,
+                ctime_nsec: item.ctime_nsec,
                 permissions: item.permissions,
                 chunks: Vec::new(),
                 file_hash: None,
@@ -825,6 +1023,7 @@ pub async fn run_backup_with_run_id(
                             item.modified_nsec,
                             item.inode,
                             item.ctime_unix,
+                            item.ctime_nsec,
                             &item.source_root,
                         )
                     {
@@ -840,6 +1039,7 @@ pub async fn run_backup_with_run_id(
                             modified_nsec: item.modified_nsec,
                             inode: item.inode,
                             ctime_unix: item.ctime_unix,
+                            ctime_nsec: item.ctime_nsec,
                             permissions: item.permissions,
                             chunks: cached.chunks.clone(),
                             file_hash: Some(cached.file_hash.clone()),
@@ -870,8 +1070,9 @@ pub async fn run_backup_with_run_id(
         let abs_path = item.abs_path.clone();
         let skip_comp = adaptive_comp && is_likely_incompressible(&abs_path);
 
-        // Live-file consistency without VSS: retry once if size or mtime changed during read (H21).
-        let mut attempt_result: Option<(Vec<String>, String, u64, i64, u32)> = None;
+        // Live-file consistency without VSS: retry once if size or mtime changed during read (H21, S05).
+        #[allow(clippy::type_complexity)]
+        let mut attempt_result: Option<(Vec<String>, String, u64, i64, u32, Option<u64>, Option<i64>, u32)> = None;
         for read_try in 0..2 {
             let mut chunker = match StreamingFileChunker::open(&abs_path) {
                 Ok(c) => c,
@@ -897,13 +1098,37 @@ pub async fn run_backup_with_run_id(
                     break;
                 }
 
+                // R05 & R08: On Full backup (or legacy loose chunks), cryptographically verify existing
+                // chunks BEFORE reusing them; if corrupt, drop from `chunk_store` so fresh source bytes heal it!
+                let mut known_hashes: HashSet<String> = HashSet::new();
+                for raw in &raw_batch {
+                    let h = blake3::hash(raw).to_hex().to_string();
+                    if seen_this_run.contains(&h) || verified_existing.contains(&h) {
+                        known_hashes.insert(h);
+                        continue;
+                    }
+                    if chunk_store.contains(&h) {
+                        let is_loose = matches!(chunk_store.get_location(&h), Some(ChunkLocation::Loose(_)));
+                        if verify_before_reuse || is_loose {
+                            match read_and_verify_chunk(backend, &mut chunk_store, master_key.as_ref(), &h).await {
+                                Ok(_) => {
+                                    verified_existing.insert(h.clone());
+                                    known_hashes.insert(h);
+                                }
+                                Err(e) => {
+                                    warn!(chunk = %h, error = %e, "Existing chunk failed verification; rewriting fresh copy from source");
+                                    chunk_store.locations.remove(&h);
+                                }
+                            }
+                        } else {
+                            known_hashes.insert(h);
+                        }
+                    }
+                }
+
                 let pool_ref = Arc::clone(&pool);
-                let known_hashes: HashSet<String> = raw_batch
-                    .iter()
-                    .map(|b| blake3::hash(b).to_hex().to_string())
-                    .filter(|h| chunk_store.contains(h) || seen_this_run.contains(h))
-                    .collect();
                 let mk_opt = master_key.clone();
+                let known_for_pool = known_hashes.clone();
 
                 let processed: Result<Vec<(String, Option<Vec<u8>>)>> =
                     tokio::task::spawn_blocking(move || {
@@ -912,7 +1137,7 @@ pub async fn run_backup_with_run_id(
                                 .into_par_iter()
                                 .map(|raw| {
                                     let hash = blake3::hash(&raw).to_hex().to_string();
-                                    if known_hashes.contains(&hash) {
+                                    if known_for_pool.contains(&hash) {
                                         return Ok((hash, None));
                                     }
                                     let compressed = compress_chunk(&raw, comp_level, skip_comp)?;
@@ -930,7 +1155,7 @@ pub async fn run_backup_with_run_id(
                     .map_err(|e| HavenError::Io(std::io::Error::other(format!("worker join: {e}"))))?;
 
                 for (hash, maybe_payload) in processed? {
-                    if chunk_store.contains(&hash) || seen_this_run.contains(&hash) {
+                    if known_hashes.contains(&hash) || seen_this_run.contains(&hash) {
                         reused_chunks = reused_chunks.saturating_add(1);
                         chunk_hashes.push(hash);
                         continue;
@@ -941,7 +1166,7 @@ pub async fn run_backup_with_run_id(
                             .push(
                                 hash.clone(),
                                 payload,
-                                backend.as_ref(),
+                                backend,
                                 master_key.as_ref(),
                                 &mut chunk_store,
                                 bw_limit,
@@ -960,23 +1185,53 @@ pub async fn run_backup_with_run_id(
             let actual_len = chunker.bytes_read();
             let file_hash = chunker.finish_file_hash();
 
-            if !has_vss_active {
-                if let Ok(after_meta) = std::fs::metadata(&abs_path) {
-                    let (am, an) = meta_mtime_parts(&after_meta);
-                    let changed = after_meta.len() != actual_len
-                        || am != item.modified_unix
-                        || an != item.modified_nsec;
-                    if changed {
-                        if read_try == 0 {
-                            continue;
+            // S05: Check per-file VSS status and record post-read metadata errors instead of silencing them.
+            if !item.vss_active {
+                match std::fs::metadata(&abs_path) {
+                    Ok(after_meta) => {
+                        let (am, an) = meta_mtime_parts(&after_meta);
+                        let (a_ino, a_ct, a_ct_nsec) = meta_file_identity(&abs_path, &after_meta);
+                        let changed = after_meta.len() != actual_len
+                            || am != item.modified_unix
+                            || an != item.modified_nsec;
+                        if changed {
+                            if read_try == 0 {
+                                continue;
+                            }
+                            partial_errors.push(format!(
+                                "File changed while reading (live backup without VSS): '{}'",
+                                item.rel_path
+                            ));
                         }
+                        attempt_result = Some((
+                            chunk_hashes,
+                            file_hash,
+                            actual_len,
+                            am,
+                            an,
+                            a_ino,
+                            a_ct,
+                            a_ct_nsec,
+                        ));
+                        break;
+                    }
+                    Err(err) => {
                         partial_errors.push(format!(
-                            "File changed while reading (live backup without VSS): '{}'",
+                            "Post-read stat failed for '{}' (live backup without VSS): {err}",
                             item.rel_path
                         ));
+                        attempt_result = Some((
+                            chunk_hashes,
+                            file_hash,
+                            actual_len,
+                            item.modified_unix,
+                            item.modified_nsec,
+                            item.inode,
+                            item.ctime_unix,
+                            item.ctime_nsec,
+                        ));
+                        break;
                     }
-                    attempt_result = Some((chunk_hashes, file_hash, actual_len, am, an));
-                    break;
                 }
             }
             attempt_result = Some((
@@ -985,11 +1240,23 @@ pub async fn run_backup_with_run_id(
                 actual_len,
                 item.modified_unix,
                 item.modified_nsec,
+                item.inode,
+                item.ctime_unix,
+                item.ctime_nsec,
             ));
             break;
         }
 
-        let Some((chunk_hashes, file_hash, actual_len, final_mtime, final_nsec)) = attempt_result
+        let Some((
+            chunk_hashes,
+            file_hash,
+            actual_len,
+            final_mtime,
+            final_nsec,
+            final_inode,
+            final_ctime,
+            final_ctime_nsec,
+        )) = attempt_result
         else {
             files_done += 1;
             continue;
@@ -1005,8 +1272,9 @@ pub async fn run_backup_with_run_id(
             size: actual_len,
             modified_unix: final_mtime,
             modified_nsec: final_nsec,
-            inode: item.inode,
-            ctime_unix: item.ctime_unix,
+            inode: final_inode,
+            ctime_unix: final_ctime,
+            ctime_nsec: final_ctime_nsec,
             permissions: item.permissions,
             chunks: chunk_hashes,
             file_hash: Some(file_hash),
@@ -1034,7 +1302,7 @@ pub async fn run_backup_with_run_id(
     control.check_point().await?;
     let bw_limit = job.performance.effective_bandwidth_bps();
     pack_writer
-        .finish(backend.as_ref(), master_key.as_ref(), &mut chunk_store, bw_limit)
+        .finish(backend, master_key.as_ref(), &mut chunk_store, bw_limit)
         .await?;
 
     let hostname = std::env::var("COMPUTERNAME")
@@ -1064,11 +1332,11 @@ pub async fn run_backup_with_run_id(
     };
 
     // 3-2-1 Replication runs BEFORE serializing the primary manifest so `snapshot.replicated`
-    // persisted to primary storage accurately reflects whether all replica data + manifest succeeded (H11).
+    // persisted to primary storage accurately reflects whether all replica data + manifest succeeded (H11, R06).
     control.check_point().await?;
     if let Some(ref replica_target) = job.replication_target {
         let rep_ok = replicate_snapshot(
-            backend.as_ref(),
+            backend,
             replica_target,
             master_key.as_ref(),
             &chunk_store,
@@ -1142,8 +1410,53 @@ async fn replicate_snapshot(
     control: &Arc<RunControl>,
 ) -> Result<bool> {
     let replica = create_backend(replica_target)?;
-    let _rep_lock = RepoLockGuard::acquire(Arc::clone(&replica), false).await?;
+    let rep_lock = RepoLockGuard::acquire(Arc::clone(&replica), false).await?;
 
+    let res = replicate_snapshot_locked(
+        primary,
+        replica.as_ref(),
+        master_key,
+        chunk_store,
+        snapshot,
+        control,
+    )
+    .await;
+    rep_lock.release().await;
+    res
+}
+
+async fn sync_verified_object(
+    primary: &dyn StorageBackend,
+    replica: &dyn StorageBackend,
+    key: &str,
+) -> Result<()> {
+    let primary_bytes = primary.get(key).await?;
+    let primary_digest = blake3::hash(&primary_bytes);
+    if replica.exists(key).await? {
+        if let Ok(existing) = replica.get(key).await {
+            if blake3::hash(&existing) == primary_digest {
+                return Ok(());
+            }
+        }
+    }
+    replica.put(key, primary_bytes).await?;
+    let verify_bytes = replica.get(key).await?;
+    if blake3::hash(&verify_bytes) != primary_digest {
+        return Err(HavenError::IntegrityFailed(format!(
+            "Replica read-back digest mismatch for '{key}'"
+        )));
+    }
+    Ok(())
+}
+
+async fn replicate_snapshot_locked(
+    primary: &dyn StorageBackend,
+    replica: &dyn StorageBackend,
+    master_key: Option<&MasterKey>,
+    chunk_store: &ChunkStore,
+    snapshot: &mut Snapshot,
+    control: &Arc<RunControl>,
+) -> Result<bool> {
     // Validate replica repo header identity before writing any object (H11).
     let primary_has_hdr = primary.exists(REPO_HEADER_KEY).await?;
     let replica_has_hdr = replica.exists(REPO_HEADER_KEY).await?;
@@ -1187,29 +1500,24 @@ async fn replicate_snapshot(
         }
     }
 
+    // R06: Compare BLAKE3 digests on replica objects and repair/re-upload any corrupt or missing pack/index/chunk.
     for pack_id in needed_packs {
         control.check_point().await?;
-        let pkey = pack_data_key(&pack_id);
-        let ikey = pack_index_key(&pack_id);
-        if !replica.exists(&pkey).await? {
-            let blob = primary.get(&pkey).await?;
-            replica.put(&pkey, blob).await?;
-        }
-        if !replica.exists(&ikey).await? {
-            let blob = primary.get(&ikey).await?;
-            replica.put(&ikey, blob).await?;
-        }
+        sync_verified_object(primary, replica, &pack_data_key(&pack_id)).await?;
+        sync_verified_object(primary, replica, &pack_index_key(&pack_id)).await?;
     }
 
     for key in needed_loose {
         control.check_point().await?;
-        if !replica.exists(&key).await? {
-            let blob = primary.get(&key).await?;
-            replica.put(&key, blob).await?;
-        }
+        sync_verified_object(primary, replica, &key).await?;
     }
 
+    // R06: Verify that the snapshot is fully readable & cryptographically valid directly from replica
+    // BEFORE publishing the replica manifest and confirming `replicated = true`!
     control.check_point().await?;
+    let mut replica_store = ChunkStore::load(replica, master_key).await?;
+    verify_snapshot_readable(replica, &mut replica_store, master_key, snapshot).await?;
+
     // Publish replica manifest strictly LAST with `replicated = true`; revert if put fails.
     snapshot.replicated = true;
     let rep_manifest = encode_manifest(snapshot, master_key)?;
@@ -1266,8 +1574,9 @@ fn emit_progress(
     });
 }
 
-/// Preview what a backup run would read/upload/skip using the SAME chain resolution, overlap check,
-/// directory subtree filtering, and high-res fast-skip check as `run_backup_with_context` (H12).
+/// Preview what a backup run would read/upload/skip using the SAME chain resolution, ChunkStore
+/// live-pack availability check, overlap check, subtree filtering, and high-res fast-skip check
+/// as `run_backup_with_context` (H12, R10, R16).
 pub async fn dry_run_backup(
     job: &BackupJob,
     file_cache: Option<&HashMap<String, CachedFileEntry>>,
@@ -1286,31 +1595,37 @@ pub async fn dry_run_backup(
     }
     validate_target_source_overlap(job)?;
 
-    // Resolve effective chain read-only so periodic full backups are accurately predicted (H12).
-    let prev_snaps: Vec<SnapshotSummary> = match create_backend(&job.target) {
-        Ok(backend) => match open_repo_read_only(
-            backend.as_ref(),
-            job.encryption_enabled,
-            job.passphrase.as_deref(),
-        )
-        .await
-        {
-            Ok(key) => load_manifest_inventory(backend.as_ref(), key.as_ref())
-                .await
-                .map(|inv| {
-                    inv.snapshots
-                        .iter()
-                        .filter(|s| s.job_id == job.id)
-                        .map(SnapshotSummary::from)
-                        .collect()
-                })
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        },
-        Err(_) => Vec::new(),
-    };
+    // Resolve effective chain AND live ChunkStore read-only so missing packs invalidate cache hits (H12, R16).
+    let (prev_snaps, chunk_store): (Vec<SnapshotSummary>, Option<ChunkStore>) =
+        match create_backend(&job.target) {
+            Ok(backend) => match open_repo_read_only(
+                backend.as_ref(),
+                job.encryption_enabled,
+                job.passphrase.as_deref(),
+            )
+            .await
+            {
+                Ok(key) => {
+                    let snaps = load_manifest_inventory(backend.as_ref(), key.as_ref())
+                        .await
+                        .map(|inv| {
+                            inv.snapshots
+                                .iter()
+                                .filter(|s| s.job_id == job.id)
+                                .map(SnapshotSummary::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let store = ChunkStore::load(backend.as_ref(), key.as_ref()).await.ok();
+                    (snaps, store)
+                }
+                Err(_) => (Vec::new(), None),
+            },
+            Err(_) => (Vec::new(), None),
+        };
     let (effective_mode, _, _) = resolve_backup_chain(job, &prev_snaps);
-    let use_fast_skip = effective_mode != BackupMode::Full;
+    let use_fast_skip =
+        effective_mode != BackupMode::Full && !job.performance.strict_content_verify;
 
     let filter = PathFilter::build_with_advanced(
         &job.include_patterns,
@@ -1333,10 +1648,7 @@ pub async fn dry_run_backup(
 
     for (src_idx, src) in job.sources.iter().enumerate() {
         let src_path = PathBuf::from(src);
-        let src_canon_str = std::fs::canonicalize(&src_path)
-            .unwrap_or_else(|_| src_path.clone())
-            .to_string_lossy()
-            .to_string();
+        let src_norm = normalize_source_root(&src_path);
         let root_label = unique_root_label(&src_path, src_idx, &mut used_labels);
         if src_path.is_file() {
             let meta = std::fs::metadata(&src_path)?;
@@ -1354,19 +1666,25 @@ pub async fn dry_run_backup(
                 continue;
             }
             let (mtime, nsec) = meta_mtime_parts(&meta);
+            let (inode, ctime_unix, ctime_nsec) = meta_file_identity(&src_path, &meta);
             total_files += 1;
             total_bytes = total_bytes.saturating_add(size);
             let cached_hit = use_fast_skip
                 && file_cache.and_then(|c| c.get(&root_label)).is_some_and(|e| {
-                    can_fast_skip(
-                        e,
-                        size,
-                        mtime,
-                        nsec,
-                        meta_inode(&meta),
-                        meta_ctime(&meta),
-                        &src_canon_str,
-                    )
+                    let chunks_live = chunk_store
+                        .as_ref()
+                        .is_some_and(|cs| e.chunks.iter().all(|h| cs.contains(h)));
+                    chunks_live
+                        && can_fast_skip(
+                            e,
+                            size,
+                            mtime,
+                            nsec,
+                            inode,
+                            ctime_unix,
+                            ctime_nsec,
+                            &src_norm,
+                        )
                 });
             if cached_hit {
                 files_skipped_cached += 1;
@@ -1448,19 +1766,29 @@ pub async fn dry_run_backup(
                 }
             }
             let (mtime, nsec) = meta_mtime_parts(&meta);
+            let (inode, ctime_unix, ctime_nsec) = if is_symlink && symlink_policy == SymlinkPolicy::StoreLink {
+                (None, None, 0)
+            } else {
+                meta_file_identity(p, &meta)
+            };
             total_files += 1;
             total_bytes = total_bytes.saturating_add(size);
             let cached_hit = use_fast_skip
                 && file_cache.and_then(|c| c.get(&snap_path)).is_some_and(|e| {
-                    can_fast_skip(
-                        e,
-                        size,
-                        mtime,
-                        nsec,
-                        meta_inode(&meta),
-                        meta_ctime(&meta),
-                        &src_canon_str,
-                    )
+                    let chunks_live = chunk_store
+                        .as_ref()
+                        .is_some_and(|cs| e.chunks.iter().all(|h| cs.contains(h)));
+                    chunks_live
+                        && can_fast_skip(
+                            e,
+                            size,
+                            mtime,
+                            nsec,
+                            inode,
+                            ctime_unix,
+                            ctime_nsec,
+                            &src_norm,
+                        )
                 });
             if cached_hit {
                 files_skipped_cached += 1;
@@ -1486,10 +1814,26 @@ pub async fn dry_run_backup(
     })
 }
 
-/// Disaster Recovery: validate credentials against an existing repository and read all remote snapshots.
+/// Disaster Recovery: strictly read-only validation of an existing Haven repository (no write probe,
+/// no directory creation, requires existing repository metadata/snapshots) (H09, R14).
 pub async fn inspect_existing_repo(req: &ImportRepositoryRequest) -> Result<Vec<Snapshot>> {
     let backend = create_backend(&req.target)?;
-    let _ = backend.test_connection().await?;
+    let has_header = backend.exists(REPO_HEADER_KEY).await?;
+    let snap_keys = backend.list("snapshots").await?;
+    let pack_keys = backend.list("packs").await?;
+    let idx_keys = backend.list("index").await?;
+    let img_keys = backend.list("images").await?;
+    let has_repo_artifacts = has_header
+        || snap_keys.iter().any(|k| k.ends_with(".snap"))
+        || pack_keys.iter().any(|k| k.ends_with(".pack"))
+        || idx_keys.iter().any(|k| k.ends_with(".idx"))
+        || img_keys.iter().any(|k| k.ends_with(".manifest.json"));
+    if !has_repo_artifacts {
+        return Err(HavenError::RepositoryError(
+            "No existing Haven repository found at the specified target".into(),
+        ));
+    }
+
     let master_key = open_repo_read_only(
         backend.as_ref(),
         req.encryption_enabled,
@@ -1819,7 +2163,7 @@ pub async fn dry_run_restore(job: &BackupJob, req: &RestoreRequest) -> Result<Dr
     })
 }
 
-/// Publish a fully fsynced temp file without ever removing an existing target before replacement (H16).
+/// Publish a fully fsynced temp file without ever removing an existing target before replacement (H16, S06).
 fn publish_temp_file(
     tmp: &Path,
     target: &Path,
@@ -1840,13 +2184,26 @@ fn publish_temp_file(
                 Ok(None)
             }
             Err(_) => {
-                // Fallback for filesystems without hard links: check non-existence and rename.
-                if target.exists() {
-                    let _ = std::fs::remove_file(tmp);
-                    return Ok(None);
+                // Atomic fallback for filesystems without hard links: reserve slot with create_new(true) (S06).
+                match std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(target)
+                {
+                    Ok(reserved) => {
+                        drop(reserved);
+                        if let Err(e) = crate::storage::local::atomic_replace(tmp, target) {
+                            let _ = std::fs::remove_file(target);
+                            return Err(e);
+                        }
+                        Ok(Some(target.to_path_buf()))
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let _ = std::fs::remove_file(tmp);
+                        Ok(None)
+                    }
+                    Err(e) => Err(HavenError::Io(e)),
                 }
-                std::fs::rename(tmp, target)?;
-                Ok(Some(target.to_path_buf()))
             }
         },
         ConflictStrategy::Rename => {
@@ -1861,12 +2218,22 @@ fn publish_temp_file(
                         return Ok(Some(candidate));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(_) => {
-                        if !candidate.exists() {
-                            std::fs::rename(tmp, &candidate)?;
+                    Err(_) => match std::fs::OpenOptions::new()
+                        .create_new(true)
+                        .write(true)
+                        .open(&candidate)
+                    {
+                        Ok(reserved) => {
+                            drop(reserved);
+                            if let Err(e) = crate::storage::local::atomic_replace(tmp, &candidate) {
+                                let _ = std::fs::remove_file(&candidate);
+                                return Err(e);
+                            }
                             return Ok(Some(candidate));
                         }
-                    }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(HavenError::Io(e)),
+                    },
                 }
             }
             Err(HavenError::Storage(format!(
@@ -1878,9 +2245,11 @@ fn publish_temp_file(
 }
 
 /// Restore selected paths (or entire snapshot) strictly read-only from storage with path confinement,
-/// atomic replacement, symlink restoration, high-res mtime, and safe permissions (H09, H15, H16, H18).
+/// atomic replacement, symlink restoration, size+hash verification, high-res mtime, and safe permissions
+/// (H09, H15, H16, H18, R12, S01, S06).
 pub async fn restore_snapshot(job: &BackupJob, req: &RestoreRequest) -> Result<u64> {
     let backend = create_backend(&job.target)?;
+    ensure_no_exclusive_lock_read_only(backend.as_ref()).await?;
     let master_key = open_repo_read_only(
         backend.as_ref(),
         job.encryption_enabled,
@@ -1923,14 +2292,23 @@ pub async fn restore_snapshot(job: &BackupJob, req: &RestoreRequest) -> Result<u
             fs::create_dir_all(parent).await?;
         }
 
-        // Restore stored symbolic links as real links after verifying they stay confined inside root (H18).
+        // Restore stored symbolic links as real links after verifying they stay confined inside root (H18, S06).
         if let Some(ref link_target) = entry.symlink_target {
             validate_safe_symlink_target(&root_bound, &target_path, link_target)?;
             if target_path.symlink_metadata().is_ok() {
                 match req.conflict {
                     ConflictStrategy::Skip => continue,
                     ConflictStrategy::Overwrite => {
-                        let _ = std::fs::remove_file(&target_path);
+                        // Create new symlink at temp path first, then atomically replace target so
+                        // existing target is never lost if symlink creation fails (S06).
+                        let tmp_link = temp_restore_path(&target_path);
+                        create_os_symlink(link_target, &tmp_link)?;
+                        if let Err(e) = crate::storage::local::atomic_replace(&tmp_link, &target_path) {
+                            let _ = std::fs::remove_file(&tmp_link);
+                            return Err(e);
+                        }
+                        restored_files += 1;
+                        continue;
                     }
                     ConflictStrategy::Rename => {
                         let alt = unique_renamed_path(&target_path);
@@ -1952,23 +2330,19 @@ pub async fn restore_snapshot(job: &BackupJob, req: &RestoreRequest) -> Result<u
         let tmp_path = temp_restore_path(&target_path);
         let mut out_file = fs::File::create(&tmp_path).await?;
         let mut file_hasher = blake3::Hasher::new();
+        let mut written_bytes: u64 = 0;
 
         let stream_res: Result<()> = async {
             for chunk_hash in &entry.chunks {
-                let blob = chunk_store.read_chunk_blob(backend.as_ref(), chunk_hash).await?;
-                let decrypted = if let Some(ref key) = master_key {
-                    key.decrypt(&blob)?
-                } else {
-                    blob
-                };
-                let plain = decompress_chunk(&decrypted)?;
-                let actual_hash = blake3::hash(&plain).to_hex().to_string();
-                if actual_hash != *chunk_hash {
-                    return Err(HavenError::IntegrityFailed(format!(
-                        "Chunk hash mismatch for {chunk_hash}"
-                    )));
-                }
+                let plain = read_and_verify_chunk(
+                    backend.as_ref(),
+                    &mut chunk_store,
+                    master_key.as_ref(),
+                    chunk_hash,
+                )
+                .await?;
                 file_hasher.update(&plain);
+                written_bytes = written_bytes.saturating_add(plain.len() as u64);
                 out_file.write_all(&plain).await?;
             }
             out_file.flush().await?;
@@ -1981,6 +2355,15 @@ pub async fn restore_snapshot(job: &BackupJob, req: &RestoreRequest) -> Result<u
         if let Err(err) = stream_res {
             let _ = fs::remove_file(&tmp_path).await;
             return Err(err);
+        }
+
+        // R12: Enforce exact declared file size BEFORE publishing/overwriting destination target!
+        if written_bytes != entry.size {
+            let _ = fs::remove_file(&tmp_path).await;
+            return Err(HavenError::IntegrityFailed(format!(
+                "Restored file size mismatch for '{}' (expected {}, got {written_bytes})",
+                entry.path, entry.size
+            )));
         }
 
         if let Some(ref expected) = entry.file_hash {
@@ -2095,16 +2478,18 @@ fn temp_restore_path(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{fname}.{}.haven-tmp", Uuid::new_v4().simple()))
 }
 
-/// Verify integrity of all snapshots, manifests, indices, chunks, and full file reconstructions (H01, H08, H09).
+/// Verify integrity of all snapshots, manifests, indices, chunks, and full file reconstructions (H01, H08, H09, R13).
 pub async fn verify_repository(job: &BackupJob) -> Result<VerifyReport> {
     verify_repository_sample(job, 100).await
 }
 
 /// Verify integrity of a random sample (`sample_percent`, 1..=100) of referenced chunks,
 /// strictly read-only, reporting every unreadable manifest/index and verifying full file hashes at 100%.
+/// An empty repository (0 snapshots) returns `empty_repository = true` and `ok = false` (R13).
 pub async fn verify_repository_sample(job: &BackupJob, sample_percent: u8) -> Result<VerifyReport> {
     let started = Instant::now();
     let backend = create_backend(&job.target)?;
+    ensure_no_exclusive_lock_read_only(backend.as_ref()).await?;
     let master_key = open_repo_read_only(
         backend.as_ref(),
         job.encryption_enabled,
@@ -2151,25 +2536,12 @@ pub async fn verify_repository_sample(job: &BackupJob, sample_percent: u8) -> Re
             missing.push(hash.clone());
             continue;
         }
-        match chunk_store.read_chunk_blob(backend.as_ref(), hash).await {
-            Err(_) => missing.push(hash.clone()),
-            Ok(blob) => {
-                let dec = match master_key {
-                    Some(ref k) => k.decrypt(&blob),
-                    None => Ok(blob),
-                };
-                match dec.and_then(|d| decompress_chunk(&d)) {
-                    Ok(plain) => {
-                        let actual = blake3::hash(&plain).to_hex().to_string();
-                        if actual != *hash {
-                            corrupted.push(hash.clone());
-                        } else {
-                            verified_chunk_hashes.insert(hash.clone());
-                        }
-                    }
-                    Err(_) => corrupted.push(hash.clone()),
-                }
+        match read_and_verify_chunk(backend.as_ref(), &mut chunk_store, master_key.as_ref(), hash).await {
+            Ok(_) => {
+                verified_chunk_hashes.insert(hash.clone());
             }
+            Err(HavenError::Storage(_)) => missing.push(hash.clone()),
+            Err(_) => corrupted.push(hash.clone()),
         }
     }
 
@@ -2192,15 +2564,14 @@ pub async fn verify_repository_sample(job: &BackupJob, sample_percent: u8) -> Re
                 let mut total_len = 0u64;
                 let mut failed = false;
                 for h in &entry.chunks {
-                    let Ok(blob) = chunk_store.read_chunk_blob(backend.as_ref(), h).await else {
-                        failed = true;
-                        break;
-                    };
-                    let dec = match master_key {
-                        Some(ref k) => k.decrypt(&blob),
-                        None => Ok(blob),
-                    };
-                    let Ok(plain) = dec.and_then(|d| decompress_chunk(&d)) else {
+                    let Ok(plain) = read_and_verify_chunk(
+                        backend.as_ref(),
+                        &mut chunk_store,
+                        master_key.as_ref(),
+                        h,
+                    )
+                    .await
+                    else {
                         failed = true;
                         break;
                     };
@@ -2208,7 +2579,10 @@ pub async fn verify_repository_sample(job: &BackupJob, sample_percent: u8) -> Re
                     hasher.update(&plain);
                 }
                 if failed {
-                    file_errors.push(format!("{}:{} read failed during reconstruction", snap.id, entry.path));
+                    file_errors.push(format!(
+                        "{}:{} read failed during reconstruction",
+                        snap.id, entry.path
+                    ));
                     continue;
                 }
                 if total_len != entry.size {
@@ -2232,7 +2606,9 @@ pub async fn verify_repository_sample(job: &BackupJob, sample_percent: u8) -> Re
     }
 
     let empty_repository = inv.snapshots.is_empty() && corrupt_manifests.is_empty();
-    let ok = missing.is_empty()
+    // R13: An empty target with 0 snapshots is NOT a verified backup (`ok = false`).
+    let ok = !empty_repository
+        && missing.is_empty()
         && corrupted.is_empty()
         && corrupt_manifests.is_empty()
         && file_errors.is_empty();
@@ -2251,21 +2627,144 @@ pub async fn verify_repository_sample(job: &BackupJob, sample_percent: u8) -> Re
     })
 }
 
-/// Apply owner-isolated, chain-safe, image-safe GFS retention pruning and verified packfile repacking
-/// (H02, H04, H05, H09, H10, H13, H17, H33).
+/// Shared chunk read + decrypt + decompress + BLAKE3 verify helper used across verify, restore,
+/// full-backup healing, replication, and prune pre-flight checks (R01, R05, R06, R12).
+async fn read_and_verify_chunk(
+    backend: &dyn StorageBackend,
+    chunk_store: &mut ChunkStore,
+    master_key: Option<&MasterKey>,
+    expected_hash: &str,
+) -> Result<Vec<u8>> {
+    let blob = chunk_store.read_chunk_blob(backend, expected_hash).await?;
+    let decrypted = if let Some(key) = master_key {
+        key.decrypt(&blob)?
+    } else {
+        blob
+    };
+    let plain = decompress_chunk(&decrypted)?;
+    let actual = blake3::hash(&plain).to_hex().to_string();
+    if actual != expected_hash {
+        return Err(HavenError::IntegrityFailed(format!(
+            "Chunk hash mismatch for {expected_hash}"
+        )));
+    }
+    Ok(plain)
+}
+
+/// Strictly verify that every file in a snapshot can be reconstructed in full (chunks, sizes, file_hash).
+async fn verify_snapshot_readable(
+    backend: &dyn StorageBackend,
+    chunk_store: &mut ChunkStore,
+    master_key: Option<&MasterKey>,
+    snap: &Snapshot,
+) -> Result<()> {
+    for entry in &snap.files {
+        if entry.is_dir || entry.symlink_target.is_some() {
+            continue;
+        }
+        let mut hasher = blake3::Hasher::new();
+        let mut total_len = 0u64;
+        for h in &entry.chunks {
+            let plain = read_and_verify_chunk(backend, chunk_store, master_key, h).await?;
+            total_len = total_len.saturating_add(plain.len() as u64);
+            hasher.update(&plain);
+        }
+        if total_len != entry.size {
+            return Err(HavenError::IntegrityFailed(format!(
+                "Snapshot {} file '{}' size mismatch (expected {}, got {total_len})",
+                snap.id, entry.path, entry.size
+            )));
+        }
+        if let Some(ref expected_hash) = entry.file_hash {
+            let actual = hasher.finalize().to_hex().to_string();
+            if actual != *expected_hash {
+                return Err(HavenError::IntegrityFailed(format!(
+                    "Snapshot {} file '{}' hash mismatch",
+                    snap.id, entry.path
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Strictly validate a disk image manifest by typed schema (`DiskImageManifest`) and collect all referenced chunk hashes (R09).
+fn validate_and_collect_image_chunks(
+    ikey: &str,
+    raw: &[u8],
+    out: &mut HashSet<String>,
+) -> Result<()> {
+    let manifest: crate::disks::DiskImageManifest = serde_json::from_slice(raw).map_err(|e| {
+        HavenError::IntegrityFailed(format!(
+            "Aborting prune (0 deletions): invalid image manifest schema '{ikey}': {e}"
+        ))
+    })?;
+    if manifest.format_version != 1
+        || manifest.image_id.trim().is_empty()
+        || manifest.blake3_digest.len() != 64
+        || !manifest
+            .blake3_digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(HavenError::IntegrityFailed(format!(
+            "Aborting prune (0 deletions): incomplete or unsupported image manifest '{ikey}'"
+        )));
+    }
+    let mut sum_bytes = 0u64;
+    for ext in &manifest.extents {
+        match ext {
+            crate::disks::ImageExtent::Zero { length } => {
+                sum_bytes = sum_bytes.saturating_add(*length);
+            }
+            crate::disks::ImageExtent::Chunk { hash, raw_len } => {
+                if *raw_len == 0
+                    || hash.len() != 64
+                    || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return Err(HavenError::IntegrityFailed(format!(
+                        "Aborting prune (0 deletions): invalid chunk extent in image manifest '{ikey}'"
+                    )));
+                }
+                sum_bytes = sum_bytes.saturating_add(*raw_len);
+                out.insert(hash.clone());
+            }
+        }
+    }
+    if sum_bytes != manifest.total_bytes {
+        return Err(HavenError::IntegrityFailed(format!(
+            "Aborting prune (0 deletions): image manifest '{ikey}' extent sum ({sum_bytes}) != total_bytes ({})",
+            manifest.total_bytes
+        )));
+    }
+    Ok(())
+}
+
+/// Apply owner-isolated, chain-safe, image-safe GFS retention pruning and verified repack-before-delete
+/// (H02, H04, H05, H09, H10, H13, H17, H33, R01–R04, R09, S01–S02).
 pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
     let started = Instant::now();
     let backend = create_backend(&job.target)?;
     enforce_repo_not_append_only(backend.as_ref(), job, "pruning").await?;
-    let _repo_lock = RepoLockGuard::acquire(Arc::clone(&backend), true).await?;
+    let repo_lock = RepoLockGuard::acquire(Arc::clone(&backend), true).await?;
 
+    let res = prune_repository_locked(job, backend.as_ref(), started).await;
+    repo_lock.release().await;
+    res
+}
+
+async fn prune_repository_locked(
+    job: &BackupJob,
+    backend: &dyn StorageBackend,
+    started: Instant,
+) -> Result<PruneReport> {
     let master_key = open_repo_read_only(
-        backend.as_ref(),
+        backend,
         job.encryption_enabled,
         job.passphrase.as_deref(),
     )
     .await?;
-    let inv = load_manifest_inventory(backend.as_ref(), master_key.as_ref()).await?;
+    let inv = load_manifest_inventory(backend, master_key.as_ref()).await?;
     if !inv.corrupt_manifests.is_empty() {
         let names: Vec<String> = inv.corrupt_manifests.iter().map(|(k, _)| k.clone()).collect();
         return Err(HavenError::IntegrityFailed(format!(
@@ -2274,15 +2773,34 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
         )));
     }
 
-    let mut chunk_store = ChunkStore::load(backend.as_ref(), master_key.as_ref()).await?;
+    let mut chunk_store = ChunkStore::load(backend, master_key.as_ref()).await?;
     if !chunk_store.corrupt_indices.is_empty() {
         return Err(HavenError::IntegrityFailed(format!(
             "Aborting prune (0 deletions): corrupt pack index(es) detected: {}",
             chunk_store.corrupt_indices.join(", ")
         )));
     }
+    if !chunk_store.missing_packs.is_empty() {
+        return Err(HavenError::IntegrityFailed(format!(
+            "Aborting prune (0 deletions): missing backing packfile(s) detected: {}",
+            chunk_store.missing_packs.join(", ")
+        )));
+    }
 
-    // Protect any legacy bare-metal disk image chunks sharing the same directory (H04).
+    let all_chunk_keys = backend.list("chunks").await?;
+    // R03: Refuse to wipe unindexed packs/chunks when no snapshot manifests are visible (e.g. missing/renamed snapshots dir).
+    if inv.snapshots.is_empty()
+        && (!chunk_store.packs.is_empty()
+            || !chunk_store.missing_packs.is_empty()
+            || !all_chunk_keys.is_empty())
+    {
+        return Err(HavenError::IntegrityFailed(
+            "Aborting prune (0 deletions): snapshot inventory is empty while data packs/chunks still exist on storage"
+                .into(),
+        ));
+    }
+
+    // R09: Strictly validate every disk image manifest by typed schema before any deletion.
     let mut protected_image_chunks: HashSet<String> = HashSet::new();
     let image_keys = backend.list("images").await?;
     for ikey in image_keys {
@@ -2294,18 +2812,7 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
                 "Aborting prune (0 deletions): cannot read image manifest '{ikey}': {e}"
             ))
         })?;
-        let val: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| {
-            HavenError::IntegrityFailed(format!(
-                "Aborting prune (0 deletions): corrupt image manifest '{ikey}': {e}"
-            ))
-        })?;
-        if let Some(extents) = val.get("extents").and_then(|v| v.as_array()) {
-            for ext in extents {
-                if let Some(hash) = ext.get("hash").and_then(|h| h.as_str()) {
-                    protected_image_chunks.insert(hash.to_string());
-                }
-            }
-        }
+        validate_and_collect_image_chunks(&ikey, &raw, &mut protected_image_chunks)?;
     }
 
     // Partition snapshots by owner job_id so one job NEVER deletes another job's snapshots (H05).
@@ -2319,7 +2826,42 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
         }
     }
 
-    let mut keep_owned_ids = select_retained_snapshots_refs(&owned, &job.retention);
+    // R01 & R04: Evaluate retention on COMPLETE, VERIFIED-READABLE snapshots first so a damaged
+    // or partial newer snapshot can NEVER displace the last intact complete snapshot!
+    let mut complete_healthy: Vec<&Snapshot> = Vec::new();
+    for s in &owned {
+        if !s.partial_errors.is_empty() {
+            continue;
+        }
+        if verify_snapshot_readable(backend, &mut chunk_store, master_key.as_ref(), s)
+            .await
+            .is_ok()
+        {
+            complete_healthy.push(*s);
+        }
+    }
+
+    let mut keep_owned_ids = if !complete_healthy.is_empty() {
+        select_retained_snapshots_refs(&complete_healthy, &job.retention)
+    } else {
+        // No complete healthy snapshot exists at all — refuse to delete anything!
+        owned.iter().map(|s| s.id.clone()).collect()
+    };
+
+    // Double-check every retained owned snapshot is actually readable before deleting anything (R01).
+    for s in &owned {
+        if keep_owned_ids.contains(&s.id) {
+            verify_snapshot_readable(backend, &mut chunk_store, master_key.as_ref(), s)
+                .await
+                .map_err(|e| {
+                    HavenError::IntegrityFailed(format!(
+                        "Aborting prune (0 deletions): retained snapshot '{}' failed pre-prune verification: {e}",
+                        s.id
+                    ))
+                })?;
+        }
+    }
+
     // Chain safety: never delete a Full baseline still referenced by any retained owned snapshot.
     let by_id: HashMap<&str, &Snapshot> = owned.iter().map(|s| (s.id.as_str(), *s)).collect();
     let protected_bases: Vec<String> = keep_owned_ids
@@ -2354,43 +2896,16 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
         }
     }
 
-    let mut deletion_errors = Vec::new();
-    let mut removed_snaps = 0usize;
-    for sid in snaps_to_delete {
-        match backend.delete(&snapshot_storage_key(&sid)).await {
-            Ok(()) => removed_snaps += 1,
-            Err(e) => deletion_errors.push(format!("snapshot {sid}: {e}")),
-        }
-    }
-
-    let mut chunks_removed = 0usize;
-    let mut bytes_reclaimed = 0u64;
-
-    // 1. Garbage-collect unreferenced legacy loose chunks.
-    let all_chunk_keys = backend.list("chunks").await?;
-    for key in all_chunk_keys {
-        if let Some(hash) = key.rsplit('/').next() {
-            if !referenced_chunks.contains(hash) {
-                if let Ok(data) = backend.get(&key).await {
-                    bytes_reclaimed = bytes_reclaimed.saturating_add(data.len() as u64);
-                }
-                match backend.delete(&key).await {
-                    Ok(()) => chunks_removed += 1,
-                    Err(e) => deletion_errors.push(format!("chunk {key}: {e}")),
-                }
-            }
-        }
-    }
-
-    // 2. Garbage-collect completely dead packfiles and safely repack packs with >50% dead entries (H17).
+    // S02 Phase 1: Plan & execute ALL packfile repacks BEFORE deleting ANY manifest, chunk, or old pack!
     let pack_indices: Vec<_> = chunk_store.packs.values().cloned().collect();
     let mut repacker = PackWriter::new();
-    let mut packs_to_delete: Vec<String> = Vec::new();
+    let mut dead_packs_to_delete: Vec<(String, usize, u64)> = Vec::new();
+    let mut repacked_old_packs: Vec<(String, usize, u64)> = Vec::new();
 
     for index in pack_indices {
         let total = index.entries.len();
         if total == 0 {
-            packs_to_delete.push(index.pack_id);
+            dead_packs_to_delete.push((index.pack_id, 0, 0));
             continue;
         }
         let live_entries: Vec<_> = index
@@ -2404,18 +2919,19 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
             continue;
         }
         if live_entries.is_empty() {
-            if let Ok(data) = backend.get(&pack_data_key(&index.pack_id)).await {
-                bytes_reclaimed = bytes_reclaimed.saturating_add(data.len() as u64);
-            }
-            chunks_removed += total;
-            packs_to_delete.push(index.pack_id);
+            let sz = backend
+                .get(&pack_data_key(&index.pack_id))
+                .await
+                .map(|d| d.len() as u64)
+                .unwrap_or(0);
+            dead_packs_to_delete.push((index.pack_id, total, sz));
         } else if dead_count * 2 > total {
             let old_pack_bytes = chunk_store
-                .read_pack_bytes(backend.as_ref(), &index.pack_id)
+                .read_pack_bytes(backend, &index.pack_id)
                 .await
                 .map_err(|e| {
                     HavenError::IntegrityFailed(format!(
-                        "Aborting repack (old pack '{}' preserved): read failed: {e}",
+                        "Aborting repack (0 deletions, old pack '{}' preserved): read failed: {e}",
                         index.pack_id
                     ))
                 })?;
@@ -2423,13 +2939,12 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
             let mut live_len = 0u64;
             let mut verified_blobs: Vec<(String, Vec<u8>)> = Vec::with_capacity(live_entries.len());
 
-            // Verify EVERY live entry bounds + decrypt + decompress + BLAKE3 hash BEFORE writing or deleting!
             for entry in &live_entries {
                 let start = entry.offset as usize;
                 let end = start.saturating_add(entry.length as usize);
                 if end > old_pack_bytes.len() {
                     return Err(HavenError::IntegrityFailed(format!(
-                        "Aborting repack (old pack '{}' preserved): live entry '{}' out of bounds",
+                        "Aborting repack (0 deletions, old pack '{}' preserved): live entry '{}' out of bounds",
                         index.pack_id, entry.hash
                     )));
                 }
@@ -2442,7 +2957,7 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
                 let actual = blake3::hash(&plain).to_hex().to_string();
                 if actual != entry.hash {
                     return Err(HavenError::IntegrityFailed(format!(
-                        "Aborting repack (old pack '{}' preserved): live chunk '{}' hash mismatch",
+                        "Aborting repack (0 deletions, old pack '{}' preserved): live chunk '{}' hash mismatch",
                         index.pack_id, entry.hash
                     )));
                 }
@@ -2455,40 +2970,130 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
                     .push(
                         hash,
                         blob,
-                        backend.as_ref(),
+                        backend,
                         master_key.as_ref(),
                         &mut chunk_store,
                         0,
                     )
                     .await?;
             }
-            bytes_reclaimed = bytes_reclaimed.saturating_add(old_len.saturating_sub(live_len));
-            chunks_removed += dead_count;
-            packs_to_delete.push(index.pack_id);
+            repacked_old_packs.push((
+                index.pack_id,
+                dead_count,
+                old_len.saturating_sub(live_len),
+            ));
         }
     }
 
     repacker
-        .finish(backend.as_ref(), master_key.as_ref(), &mut chunk_store, 0)
+        .finish(backend, master_key.as_ref(), &mut chunk_store, 0)
         .await?;
 
-    // Confirm every newly created pack & index exists before removing any old pack/index (H17).
+    // S02 Phase 2: Read-back & cryptographically verify EVERY newly repacked `.pack` and `.idx` from storage!
     for new_pid in &repacker.touched_packs {
-        if !backend.exists(&pack_data_key(new_pid)).await?
-            || !backend.exists(&pack_index_key(new_pid)).await?
-        {
-            return Err(HavenError::IntegrityFailed(format!(
-                "Aborting old pack deletion: newly repacked '{new_pid}' missing on backend"
-            )));
+        let idx_raw = backend.get(&pack_index_key(new_pid)).await.map_err(|e| {
+            HavenError::IntegrityFailed(format!(
+                "Aborting prune (0 deletions): cannot read back new pack index '{new_pid}': {e}"
+            ))
+        })?;
+        let idx_dec = match master_key {
+            Some(ref k) => k.decrypt(&idx_raw)?,
+            None => idx_raw,
+        };
+        let idx_json = decompress_chunk(&idx_dec)?;
+        let new_index: crate::pack::PackIndex = serde_json::from_slice(&idx_json)?;
+        let pack_raw = backend.get(&pack_data_key(new_pid)).await.map_err(|e| {
+            HavenError::IntegrityFailed(format!(
+                "Aborting prune (0 deletions): cannot read back new pack '{new_pid}': {e}"
+            ))
+        })?;
+        for entry in &new_index.entries {
+            let start = entry.offset as usize;
+            let end = start.saturating_add(entry.length as usize);
+            if end > pack_raw.len() {
+                return Err(HavenError::IntegrityFailed(format!(
+                    "Aborting prune (0 deletions): repacked chunk '{}' out of bounds in '{new_pid}'",
+                    entry.hash
+                )));
+            }
+            let blob = &pack_raw[start..end];
+            let dec = match master_key {
+                Some(ref k) => k.decrypt(blob)?,
+                None => blob.to_vec(),
+            };
+            let plain = decompress_chunk(&dec)?;
+            let actual = blake3::hash(&plain).to_hex().to_string();
+            if actual != entry.hash {
+                return Err(HavenError::IntegrityFailed(format!(
+                    "Aborting prune (0 deletions): repacked chunk '{}' failed read-back BLAKE3 check",
+                    entry.hash
+                )));
+            }
         }
     }
 
-    for old_id in packs_to_delete {
-        if let Err(e) = backend.delete(&pack_index_key(&old_id)).await {
-            deletion_errors.push(format!("index {old_id}: {e}"));
+    // R02 Phase 3: Delete expired manifests FIRST; if ANY manifest deletion fails, STOP immediately
+    // before deleting ANY chunk or pack so surviving manifests NEVER lose their backing data!
+    let mut deletion_errors = Vec::new();
+    let mut removed_snaps = 0usize;
+    for sid in &snaps_to_delete {
+        match backend.delete(&snapshot_storage_key(sid)).await {
+            Ok(()) => removed_snaps += 1,
+            Err(e) => {
+                deletion_errors.push(format!("snapshot {sid}: {e}"));
+                // Re-inventory remaining manifests under the exclusive lock and abort data deletion!
+                let _ = load_manifest_inventory(backend, master_key.as_ref()).await;
+                return Err(HavenError::Storage(format!(
+                    "Prune stopped before deleting data blocks because snapshot manifest deletion failed: {}",
+                    deletion_errors.join("; ")
+                )));
+            }
         }
-        if let Err(e) = backend.delete(&pack_data_key(&old_id)).await {
-            deletion_errors.push(format!("pack {old_id}: {e}"));
+    }
+
+    // Phase 4: All targeted manifests are confirmed gone — now delete unreferenced loose chunks and old packs,
+    // counting `chunks_removed` and `bytes_reclaimed` ONLY after confirmed successful deletion (R02).
+    let mut chunks_removed = 0usize;
+    let mut bytes_reclaimed = 0u64;
+
+    for key in all_chunk_keys {
+        if let Some(hash) = key.rsplit('/').next() {
+            if !referenced_chunks.contains(hash) {
+                let sz = backend
+                    .get(&key)
+                    .await
+                    .map(|d| d.len() as u64)
+                    .unwrap_or(0);
+                match backend.delete(&key).await {
+                    Ok(()) => {
+                        chunks_removed += 1;
+                        bytes_reclaimed = bytes_reclaimed.saturating_add(sz);
+                    }
+                    Err(e) => deletion_errors.push(format!("chunk {key}: {e}")),
+                }
+            }
+        }
+    }
+
+    for (old_id, dead_cnt, reclaim_sz) in dead_packs_to_delete
+        .into_iter()
+        .chain(repacked_old_packs)
+    {
+        let idx_res = backend.delete(&pack_index_key(&old_id)).await;
+        let data_res = backend.delete(&pack_data_key(&old_id)).await;
+        match (idx_res, data_res) {
+            (Ok(()), Ok(())) => {
+                chunks_removed += dead_cnt;
+                bytes_reclaimed = bytes_reclaimed.saturating_add(reclaim_sz);
+            }
+            (r1, r2) => {
+                if let Err(e) = r1 {
+                    deletion_errors.push(format!("index {old_id}: {e}"));
+                }
+                if let Err(e) = r2 {
+                    deletion_errors.push(format!("pack {old_id}: {e}"));
+                }
+            }
         }
     }
 
@@ -2503,12 +3108,47 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
     })
 }
 
-/// Delete a single snapshot from the backend repository (blocked by Append-Only policy across all jobs).
+/// Delete a single snapshot from the backend repository after verifying repository policy,
+/// read-only import status, and snapshot ownership (`snap.job_id == job.id`) (R11, H33).
 pub async fn delete_snapshot(job: &BackupJob, snapshot_id: &str) -> Result<()> {
+    if job.sources.is_empty() {
+        return Err(HavenError::InvalidConfig(
+            "Imported disaster-recovery repository view is read-only; snapshot deletion is blocked"
+                .into(),
+        ));
+    }
     let backend = create_backend(&job.target)?;
     enforce_repo_not_append_only(backend.as_ref(), job, "deleting snapshots").await?;
-    let _repo_lock = RepoLockGuard::acquire(Arc::clone(&backend), true).await?;
-    backend.delete(&snapshot_storage_key(snapshot_id)).await
+    let repo_lock = RepoLockGuard::acquire(Arc::clone(&backend), true).await?;
+
+    let res: Result<()> = async {
+        let master_key = open_repo_read_only(
+            backend.as_ref(),
+            job.encryption_enabled,
+            job.passphrase.as_deref(),
+        )
+        .await?;
+        let key = snapshot_storage_key(snapshot_id);
+        let blob = backend.get(&key).await?;
+        let decrypted = if let Some(ref k) = master_key {
+            k.decrypt(&blob)?
+        } else {
+            blob
+        };
+        let raw = decompress_chunk(&decrypted)?;
+        let snap: Snapshot = serde_json::from_slice(&raw)?;
+        if snap.job_id != job.id {
+            return Err(HavenError::InvalidConfig(format!(
+                "Refusing to delete snapshot '{snapshot_id}': owned by job '{}', not '{}'",
+                snap.job_id, job.id
+            )));
+        }
+        backend.delete(&key).await
+    }
+    .await;
+
+    repo_lock.release().await;
+    res
 }
 
 fn select_retained_snapshots_refs(
@@ -2618,29 +3258,61 @@ fn meta_mtime_parts(meta: &std::fs::Metadata) -> (i64, u32) {
         .unwrap_or((0, 0))
 }
 
-fn meta_inode(meta: &std::fs::Metadata) -> Option<u64> {
+/// Extract stable file identity `(inode, ctime_unix, ctime_nsec)` on both Unix and Windows NTFS (R10).
+/// On Windows, uses `GetFileInformationByHandle` + `GetFileInformationByHandleEx(FileBasicInfo)`
+/// to obtain the NTFS File Index and 100-nanosecond `ChangeTime` (updated on every write and `SetFileTime`).
+fn meta_file_identity(path: &Path, meta: &std::fs::Metadata) -> (Option<u64>, Option<i64>, u32) {
     #[cfg(unix)]
     {
+        let _ = path;
         use std::os::unix::fs::MetadataExt;
-        Some(meta.ino())
+        (
+            Some(meta.ino()),
+            Some(meta.ctime()),
+            meta.ctime_nsec().clamp(0, 999_999_999) as u32,
+        )
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         let _ = meta;
-        None
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+            BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO,
+        };
+        let Ok(file) = std::fs::File::open(path) else {
+            return (None, None, 0);
+        };
+        let handle = file.as_raw_handle() as _;
+        let mut bhfi: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let inode = if unsafe { GetFileInformationByHandle(handle, &mut bhfi) } != 0 {
+            Some(((bhfi.nFileIndexHigh as u64) << 32) | (bhfi.nFileIndexLow as u64))
+        } else {
+            None
+        };
+        let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileBasicInfo,
+                &mut basic as *mut _ as *mut _,
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        };
+        if ok != 0 && basic.ChangeTime > 0 {
+            const WINDOWS_EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
+            let unix_100ns = basic.ChangeTime - WINDOWS_EPOCH_DIFF_100NS;
+            let secs = unix_100ns.div_euclid(10_000_000);
+            let nsec = (unix_100ns.rem_euclid(10_000_000) * 100) as u32;
+            (inode, Some(secs), nsec)
+        } else {
+            (inode, None, 0)
+        }
     }
-}
-
-fn meta_ctime(meta: &std::fs::Metadata) -> Option<i64> {
-    #[cfg(unix)]
+    #[cfg(not(any(unix, windows)))]
     {
-        use std::os::unix::fs::MetadataExt;
-        Some(meta.ctime())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        None
+        let _ = (path, meta);
+        (None, None, 0)
     }
 }
 
@@ -2921,6 +3593,7 @@ mod tests {
                 modified_nsec: 0,
                 inode: None,
                 ctime_unix: None,
+                ctime_nsec: 0,
                 permissions: 0o644,
                 chunks: vec![hash],
                 file_hash: Some(blake3::hash(plain).to_hex().to_string()),

@@ -72,6 +72,7 @@ impl HavenDb {
                 modified_nsec INTEGER NOT NULL DEFAULT 0,
                 inode INTEGER,
                 ctime_unix INTEGER,
+                ctime_nsec INTEGER NOT NULL DEFAULT 0,
                 source_root TEXT,
                 size INTEGER NOT NULL,
                 file_hash TEXT NOT NULL,
@@ -94,22 +95,46 @@ impl HavenDb {
             ",
         )?;
 
-        // Idempotent schema migrations for existing v0.1–v0.6 databases.
-        let _ = conn.execute("ALTER TABLE file_cache ADD COLUMN modified_nsec INTEGER NOT NULL DEFAULT 0", []);
-        let _ = conn.execute("ALTER TABLE file_cache ADD COLUMN inode INTEGER", []);
-        let _ = conn.execute("ALTER TABLE file_cache ADD COLUMN ctime_unix INTEGER", []);
-        let _ = conn.execute("ALTER TABLE file_cache ADD COLUMN source_root TEXT", []);
+        // S09: Inspect existing columns via PRAGMA before running ALTER TABLE so genuine migration
+        // errors are propagated instead of silently ignored.
+        let existing_fc_cols: std::collections::HashSet<String> = conn
+            .prepare("PRAGMA table_info(file_cache)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (col, ddl) in [
+            (
+                "modified_nsec",
+                "ALTER TABLE file_cache ADD COLUMN modified_nsec INTEGER NOT NULL DEFAULT 0",
+            ),
+            ("inode", "ALTER TABLE file_cache ADD COLUMN inode INTEGER"),
+            (
+                "ctime_unix",
+                "ALTER TABLE file_cache ADD COLUMN ctime_unix INTEGER",
+            ),
+            (
+                "ctime_nsec",
+                "ALTER TABLE file_cache ADD COLUMN ctime_nsec INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "source_root",
+                "ALTER TABLE file_cache ADD COLUMN source_root TEXT",
+            ),
+        ] {
+            if !existing_fc_cols.contains(col) {
+                conn.execute(ddl, [])?;
+            }
+        }
 
-        // Migrate legacy single-PK `snapshots (id PRIMARY KEY)` table to composite PK `(job_id, id)` (H05).
-        let single_pk_snapshots: bool = conn
+        // Migrate legacy single-PK `snapshots (id PRIMARY KEY)` table to composite PK `(job_id, id)` (H05, S09).
+        let snap_pk_count = conn
             .prepare("PRAGMA table_info(snapshots)")?
             .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(5)?)))?
-            .filter_map(|r| r.ok())
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
             .filter(|(_, pk)| *pk > 0)
-            .count()
-            < 2;
-        if single_pk_snapshots {
-            let _ = conn.execute_batch(
+            .count();
+        if snap_pk_count < 2 {
+            conn.execute_batch(
                 "
                 BEGIN;
                 CREATE TABLE IF NOT EXISTS snapshots_v2 (
@@ -128,7 +153,7 @@ impl HavenDb {
                 ALTER TABLE snapshots_v2 RENAME TO snapshots;
                 COMMIT;
                 ",
-            );
+            )?;
         }
 
         Ok(Self {
@@ -154,7 +179,8 @@ impl HavenDb {
     }
 
     /// Atomically update ONLY run state fields on an existing job so concurrent edits or
-    /// deletions made while a backup was running are never overwritten or resurrected (H34, H36).
+    /// deletions made while a backup was running are never overwritten or resurrected (H34, H36, R04).
+    /// Only a full `RunStatus::Success` advances `last_success_at` and `last_scheduled_run_at`.
     pub fn update_job_run_state(
         &self,
         job_id: &str,
@@ -174,7 +200,7 @@ impl HavenDb {
         let mut job: BackupJob = serde_json::from_str(&json)?;
         job.last_run_at = Some(attempt_at);
         job.last_status = Some(status);
-        if matches!(status, RunStatus::Success | RunStatus::Warning) {
+        if status == RunStatus::Success {
             job.last_success_at = Some(attempt_at);
             if is_scheduled {
                 job.last_scheduled_run_at = Some(attempt_at);
@@ -200,6 +226,27 @@ impl HavenDb {
             jobs.push(secrets::unseal_job(&job)?);
         }
         Ok(jobs)
+    }
+
+    /// Resiliently load all valid jobs while reporting any corrupt/unreadable job rows without
+    /// aborting healthy jobs (used by scheduler and daemon startup, S09).
+    pub fn list_jobs_resilient(&self) -> Result<(Vec<BackupJob>, Vec<String>)> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT id, json FROM jobs ORDER BY updated_at DESC")?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut jobs = Vec::new();
+        let mut errors = Vec::new();
+        for row in rows {
+            let (id, json) = row?;
+            match serde_json::from_str::<BackupJob>(&json) {
+                Ok(job) => match secrets::unseal_job(&job) {
+                    Ok(unsealed) => jobs.push(unsealed),
+                    Err(e) => errors.push(format!("job '{id}' unseal failed: {e}")),
+                },
+                Err(e) => errors.push(format!("job '{id}' JSON parse failed: {e}")),
+            }
+        }
+        Ok((jobs, errors))
     }
 
     pub fn get_job(&self, id: &str) -> Result<BackupJob> {
@@ -311,9 +358,12 @@ impl HavenDb {
         Ok(())
     }
 
-    pub fn delete_cached_snapshot(&self, snapshot_id: &str) -> Result<()> {
+    pub fn delete_cached_snapshot(&self, job_id: &str, snapshot_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM snapshots WHERE id = ?1", params![snapshot_id])?;
+        conn.execute(
+            "DELETE FROM snapshots WHERE job_id = ?1 AND id = ?2",
+            params![job_id, snapshot_id],
+        )?;
         Ok(())
     }
 
@@ -372,7 +422,7 @@ impl HavenDb {
     pub fn load_file_cache(&self, job_id: &str) -> Result<HashMap<String, CachedFileEntry>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT rel_path, modified_unix, modified_nsec, inode, ctime_unix, source_root, size, file_hash, chunks_json
+            "SELECT rel_path, modified_unix, modified_nsec, inode, ctime_unix, ctime_nsec, source_root, size, file_hash, chunks_json
              FROM file_cache WHERE job_id = ?1",
         )?;
         let rows = stmt.query_map(params![job_id], |r| {
@@ -381,16 +431,18 @@ impl HavenDb {
             let modified_nsec: i64 = r.get::<_, Option<i64>>(2)?.unwrap_or(0);
             let inode: Option<i64> = r.get(3)?;
             let ctime_unix: Option<i64> = r.get(4)?;
-            let source_root: Option<String> = r.get(5)?;
-            let size: i64 = r.get(6)?;
-            let file_hash: String = r.get(7)?;
-            let chunks_json: String = r.get(8)?;
+            let ctime_nsec: i64 = r.get::<_, Option<i64>>(5)?.unwrap_or(0);
+            let source_root: Option<String> = r.get(6)?;
+            let size: i64 = r.get(7)?;
+            let file_hash: String = r.get(8)?;
+            let chunks_json: String = r.get(9)?;
             Ok((
                 rel_path,
                 modified_unix,
                 modified_nsec,
                 inode,
                 ctime_unix,
+                ctime_nsec,
                 source_root,
                 size,
                 file_hash,
@@ -405,6 +457,7 @@ impl HavenDb {
                 modified_nsec,
                 inode,
                 ctime_unix,
+                ctime_nsec,
                 source_root,
                 size,
                 file_hash,
@@ -419,6 +472,7 @@ impl HavenDb {
                         modified_nsec: modified_nsec.max(0) as u32,
                         inode: inode.map(|v| v as u64),
                         ctime_unix,
+                        ctime_nsec: ctime_nsec.max(0) as u32,
                         source_root,
                         size: size.max(0) as u64,
                         file_hash,
@@ -446,8 +500,8 @@ impl HavenDb {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO file_cache
-                 (job_id, rel_path, modified_unix, modified_nsec, inode, ctime_unix, source_root, size, file_hash, chunks_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (job_id, rel_path, modified_unix, modified_nsec, inode, ctime_unix, ctime_nsec, source_root, size, file_hash, chunks_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for e in entries {
                 if e.is_dir {
@@ -459,7 +513,10 @@ impl HavenDb {
                         .split_once('/')
                         .map(|(r, _)| r)
                         .unwrap_or(e.path.as_str());
-                    let source_root = source_roots.get(root_label).map(String::as_str);
+                    // R16: Store normalized canonical source root so dry-run & backup match consistently across platforms.
+                    let source_root = source_roots
+                        .get(root_label)
+                        .map(|r| crate::engine::normalize_source_root(Path::new(r)));
                     let chunks_json = serde_json::to_string(&e.chunks)?;
                     stmt.execute(params![
                         job_id,
@@ -468,7 +525,8 @@ impl HavenDb {
                         i64::from(e.modified_nsec),
                         e.inode.map(|v| v as i64),
                         e.ctime_unix,
-                        source_root,
+                        i64::from(e.ctime_nsec),
+                        source_root.as_deref(),
                         e.size as i64,
                         hash,
                         chunks_json
@@ -795,23 +853,42 @@ impl HavenDb {
             )?;
         }
         let now = Utc::now().to_rfc3339();
+        let mut renamed_collisions = 0usize;
         for sealed in &prepared_jobs {
-            let json = serde_json::to_string(sealed)?;
+            let mut to_insert = sealed.clone();
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM jobs WHERE id = ?1)",
+                    params![to_insert.id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|v| v != 0)?;
+            // S13: Never silently overwrite an existing active job on ID collision; import as a new quarantined copy.
+            if exists {
+                to_insert.id = uuid::Uuid::new_v4().to_string();
+                to_insert.name = format!("{} (Imported)", to_insert.name);
+                renamed_collisions += 1;
+            }
+            let json = serde_json::to_string(&to_insert)?;
             tx.execute(
-                "INSERT INTO jobs (id, json, updated_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
-                params![sealed.id, json, now],
+                "INSERT INTO jobs (id, json, updated_at) VALUES (?1, ?2, ?3)",
+                params![to_insert.id, json, now],
             )?;
         }
         let count = prepared_jobs.len();
-        let log_msg = if hooks_cleared > 0 {
+        let mut log_msg = if hooks_cleared > 0 {
             format!("Imported settings and {count} job(s) (quarantined disabled; {hooks_cleared} shell hook(s) cleared for safety)")
         } else {
             format!("Imported settings and {count} job(s) (quarantined disabled for review)")
         };
+        if renamed_collisions > 0 {
+            log_msg.push_str(&format!(
+                "; {renamed_collisions} colliding job ID(s) imported as new copies to protect existing jobs"
+            ));
+        }
         tx.execute(
             "INSERT INTO logs (timestamp, level, job_id, message) VALUES (?1, ?2, ?3, ?4)",
-            params![now, if hooks_cleared > 0 { "warn" } else { "info" }, Option::<String>::None, log_msg],
+            params![now, if hooks_cleared > 0 || renamed_collisions > 0 { "warn" } else { "info" }, Option::<String>::None, log_msg],
         )?;
         tx.commit()?;
         Ok(count)

@@ -126,10 +126,36 @@ impl ChunkStore {
             store.register_index(index);
         }
 
-        // 3. Register any legacy loose chunks (`chunks/<ab>/<hash>`) for v0.1/v0.2 backward compatibility.
+        // 3. Collect legacy v0.6.0 disk-image chunk hashes so raw-zstd image blocks under `chunks/`
+        //    are NEVER misidentified or reused as file backup chunks (R08).
+        let mut legacy_image_chunks: HashSet<String> = HashSet::new();
+        if let Ok(image_keys) = backend.list("images").await {
+            for ikey in image_keys {
+                if !ikey.ends_with(".manifest.json") {
+                    continue;
+                }
+                if let Ok(raw) = backend.get(&ikey).await {
+                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                        if let Some(extents) = val.get("extents").and_then(|v| v.as_array()) {
+                            for ext in extents {
+                                if let Some(hash) = ext.get("hash").and_then(|h| h.as_str()) {
+                                    legacy_image_chunks.insert(hash.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Register any legacy loose file chunks (`chunks/<ab>/<hash>`) for v0.1/v0.2 backward compatibility,
+        //    excluding any hash belonging to a legacy disk image manifest (R08).
         let loose_keys = backend.list("chunks").await?;
         for key in loose_keys {
             if let Some(hash) = key.rsplit('/').next() {
+                if legacy_image_chunks.contains(hash) {
+                    continue;
+                }
                 store
                     .locations
                     .entry(hash.to_string())

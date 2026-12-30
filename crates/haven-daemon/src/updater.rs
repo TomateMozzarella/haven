@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn validates_release_urls_and_rejects_untrusted_or_traversal_paths() {
         assert!(validate_release_download_url(
-            "https://github.com/TomateMozzarella/haven/releases/download/v0.7.0/Haven-Setup-0.7.0.exe"
+            "https://github.com/TomateMozzarella/haven/releases/download/v0.8.0/Haven-Setup-0.8.0.exe"
         )
         .is_ok());
         assert!(validate_release_download_url(
@@ -395,10 +395,10 @@ mod tests {
         )
         .is_ok());
         assert!(validate_release_download_url(
-            "http://github.com/TomateMozzarella/haven/releases/download/v0.7.0/Haven-Setup-0.7.0.exe"
+            "http://github.com/TomateMozzarella/haven/releases/download/v0.8.0/Haven-Setup-0.8.0.exe"
         )
         .is_err());
-        assert!(validate_release_download_url("https://evil.example.com/Haven-Setup-0.7.0.exe")
+        assert!(validate_release_download_url("https://evil.example.com/Haven-Setup-0.8.0.exe")
             .is_err());
         assert!(validate_release_download_url(
             "https://github.com/attacker/repo/releases/download/v1.0/Haven-Setup.exe"

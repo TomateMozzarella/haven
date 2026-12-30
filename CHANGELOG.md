@@ -5,6 +5,24 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-30
+
+Remediation release for the second external review of v0.7.0 (R01–R16 reproduced, S01–S14 static). The reviewer's `audit07.rs` suite (23 tests on Linux, plus one Windows-only test) is included unmodified together with its fixture, next to `review.rs` (13) and `hardening.rs`.
+
+### Data safety
+- **Prune / delete (R01, R02, R03, R11)**: retention only counts complete, readable snapshots; all retained snapshots are verified and repacks are read-back-verified *before* anything is deleted; manifests are deleted first and the run aborts before any data deletion if a manifest delete fails; reclaimed bytes are counted only after confirmed deletes; `delete_snapshot` checks job ownership and holds the repository lock.
+- **Full backups & replicas (R05, R06, R07)**: existing chunks/image chunks are verified before reuse and corrupt ones are healed; replication compares BLAKE3 and reads back every object, and the replica snapshot is verified readable before its manifest is published.
+- **Change detection (R09, R10, R16)**: fast-skip requires size, mtime, inode, ctime (+ nanoseconds) and a normalized source root; optional `strict_content_verify`; dry-run uses the live chunk store.
+- **Legacy & misc (R04, R08, R12–R15)**: legacy 0.6.0 image-manifest hashes are ignored for file backups; last-success timestamps advance only on success; restore enforces exact sizes; verify reports empty repositories as not-ok; repository inspection is read-only.
+
+### Security & reliability
+- Atomic repository lock (`put_if_absent`, lease + heartbeat, fail-closed on corrupt locks); symmetric path-overlap checks (S01).
+- Credential sentinels are only merged when the target identity matches (S03); clone source/target distinctness check (S04); VSS only for device sources (S05); atomic restore symlink/overwrite (S06); strict WebDAV/rclone not-found handling (S07); resilient job loading (S09); scheduler/CDP rerun fixes (S10); orphaned mount cleanup (S11); verified-clone toast (S12); imported bundles never overwrite existing jobs (S13); `package-lock.json` version synced (S14).
+
+### Known open items
+- S08 signed update metadata / Windows pipe DACL (planned for v1.0.0).
+- Windows file-identity code and the Windows-only audit test are verified only via Windows CI; no live tests against cloud backends, physical disks, WinPE or the interactive GUI were run.
+
 ## [0.7.0] - 2026-12-30
 
 Comprehensive security, data-integrity, and reliability hardening release resolving all **40 findings (H01–H40, including all 17 P0 items)** from the Haven 0.6.0 technical audit. All 13 external audit integration tests (`crates/haven-core/tests/review.rs`) now pass unmodified alongside 20 new regression tests (`crates/haven-core/tests/hardening.rs`).

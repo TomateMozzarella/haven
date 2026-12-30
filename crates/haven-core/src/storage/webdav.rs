@@ -209,8 +209,10 @@ pub(crate) fn parse_webdav_multistatus_xml(xml: &str, base_path: &str) -> Result
     let mut closed_root = false;
     let mut in_response = false;
     let mut in_href = false;
+    let mut in_status = false;
     let mut in_collection = false;
     let mut current_href = String::new();
+    let mut response_statuses: Vec<String> = Vec::new();
     let mut text_buf = String::new();
     let mut keys = Vec::new();
 
@@ -224,8 +226,12 @@ pub(crate) fn parse_webdav_multistatus_xml(xml: &str, base_path: &str) -> Result
                     in_response = true;
                     in_collection = false;
                     current_href.clear();
+                    response_statuses.clear();
                 } else if in_response && name.eq_ignore_ascii_case("href") {
                     in_href = true;
+                    text_buf.clear();
+                } else if in_response && name.eq_ignore_ascii_case("status") {
+                    in_status = true;
                     text_buf.clear();
                 } else if in_response && name.eq_ignore_ascii_case("collection") {
                     in_collection = true;
@@ -238,7 +244,7 @@ pub(crate) fn parse_webdav_multistatus_xml(xml: &str, base_path: &str) -> Result
                 }
             }
             Ok(Event::Text(t)) => {
-                if in_href {
+                if in_href || in_status {
                     let unescaped = t
                         .unescape()
                         .map_err(|e| HavenError::Storage(format!("WebDAV XML text error: {e}")))?;
@@ -253,7 +259,31 @@ pub(crate) fn parse_webdav_multistatus_xml(xml: &str, base_path: &str) -> Result
                     current_href = text_buf.trim().to_string();
                     in_href = false;
                     text_buf.clear();
+                } else if name.eq_ignore_ascii_case("status") && in_status {
+                    response_statuses.push(text_buf.trim().to_string());
+                    in_status = false;
+                    text_buf.clear();
                 } else if name.eq_ignore_ascii_case("response") && in_response {
+                    // Reject partial/error responses inside 207 Multi-Status so listings are never silently truncated (S07).
+                    for st in &response_statuses {
+                        let code = st
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|c| c.parse::<u16>().ok());
+                        if let Some(code) = code {
+                            if !(200..300).contains(&code) {
+                                return Err(HavenError::Storage(format!(
+                                    "WebDAV PROPFIND partial error for '{}': {st}",
+                                    current_href
+                                )));
+                            }
+                        } else if !st.is_empty() {
+                            return Err(HavenError::Storage(format!(
+                                "Malformed WebDAV response status for '{}': {st}",
+                                current_href
+                            )));
+                        }
+                    }
                     if !in_collection && !current_href.is_empty() && !current_href.ends_with('/') {
                         let href_path = url::Url::parse(&current_href)
                             .map(|u| u.path().to_string())

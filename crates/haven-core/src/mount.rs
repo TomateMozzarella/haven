@@ -166,7 +166,7 @@ impl SnapshotMountManager {
                 "No active mount at '{mount_point}'"
             )));
         };
-        cleanup_mount(entry);
+        cleanup_mount(entry)?;
         Ok(true)
     }
 
@@ -179,12 +179,37 @@ impl SnapshotMountManager {
             .map(|(_, v)| v)
             .collect();
         for entry in entries {
-            cleanup_mount(entry);
+            let _ = cleanup_mount(entry);
         }
+    }
+
+    /// Scan `<data_dir>/mounts/mount-*` on daemon startup and securely remove any orphaned
+    /// temporary decrypted copies left behind after a crash or power loss (S11).
+    pub fn cleanup_orphaned_mounts_in(base: &Path) -> Result<usize> {
+        if !base.exists() {
+            return Ok(0);
+        }
+        let mut cleaned = 0usize;
+        for entry_res in std::fs::read_dir(base)? {
+            let entry = entry_res?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("mount-") && entry.path().is_dir() {
+                let path = entry.path();
+                let _ = make_tree_writable(&path);
+                std::fs::remove_dir_all(&path)?;
+                cleaned += 1;
+            }
+        }
+        Ok(cleaned)
+    }
+
+    pub fn cleanup_orphaned_mounts(&self) -> Result<usize> {
+        let base = crate::default_data_dir().join("mounts");
+        Self::cleanup_orphaned_mounts_in(&base)
     }
 }
 
-fn cleanup_mount(entry: ActiveMount) {
+fn cleanup_mount(entry: ActiveMount) -> Result<()> {
     #[cfg(target_os = "windows")]
     if let Some(drv) = entry.drive_letter {
         use std::os::windows::process::CommandExt;
@@ -193,8 +218,21 @@ fn cleanup_mount(entry: ActiveMount) {
             .creation_flags(0x0800_0000)
             .status();
     }
-    let _ = make_tree_writable(&entry.staging_dir);
-    let _ = std::fs::remove_dir_all(&entry.staging_dir);
+    if entry.staging_dir.exists() {
+        make_tree_writable(&entry.staging_dir).map_err(|e| {
+            HavenError::Storage(format!(
+                "Failed to restore write permissions before mount cleanup '{}': {e}",
+                entry.staging_dir.display()
+            ))
+        })?;
+        std::fs::remove_dir_all(&entry.staging_dir).map_err(|e| {
+            HavenError::Storage(format!(
+                "Failed to remove temporary decrypted mount directory '{}': {e}",
+                entry.staging_dir.display()
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "image_id": "img-0cd5b490-198",
+  "created_at": "2026-12-30T14:23:34.585596800Z",
+  "source_device": "fixture06_clean\\fake.img",
+  "total_bytes": 19,
+  "allocated_bytes": 19,
+  "zero_blocks_skipped": 0,
+  "blake3_digest": "2a29c0a9ce4677021b26e3cb3edcae2d2b9955c8b1b0c7c3bd259b0e1385551f",
+  "encrypted": false,
+  "key_header": null,
+  "extents": [
+    {
+      "kind": "chunk",
+      "hash": "2a29c0a9ce4677021b26e3cb3edcae2d2b9955c8b1b0c7c3bd259b0e1385551f",
+      "raw_len": 19
+    }
+  ],
+  "disk_layout": []
+}

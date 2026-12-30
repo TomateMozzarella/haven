@@ -61,6 +61,34 @@ impl StorageBackend for LocalBackend {
         Ok(())
     }
 
+    async fn put_if_absent(&self, key: &str, data: Vec<u8>) -> Result<bool> {
+        let target = self.resolve(key)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        tokio::task::spawn_blocking(move || -> Result<bool> {
+            use std::io::Write;
+            match std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&target)
+            {
+                Ok(mut f) => {
+                    if let Err(e) = f.write_all(&data).and_then(|_| f.sync_all()) {
+                        drop(f);
+                        let _ = std::fs::remove_file(&target);
+                        return Err(HavenError::Io(e));
+                    }
+                    Ok(true)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(HavenError::Io(e)),
+            }
+        })
+        .await
+        .map_err(|e| HavenError::Storage(format!("put_if_absent join error: {e}")))?
+    }
+
     async fn get(&self, key: &str) -> Result<Vec<u8>> {
         let target = self.resolve(key)?;
         fs::read(&target)

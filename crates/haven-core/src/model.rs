@@ -223,6 +223,9 @@ pub struct PerformanceConfig {
     pub low_io_priority: bool,
     #[serde(default = "default_true")]
     pub use_vss: bool,
+    /// When true, always read and hash source files instead of fast-skipping by metadata (R10).
+    #[serde(default)]
+    pub strict_content_verify: bool,
     #[serde(default)]
     pub post_backup_action: PostBackupAction,
 }
@@ -282,6 +285,7 @@ impl Default for PerformanceConfig {
             pause_on_metered: false,
             low_io_priority: true,
             use_vss: true,
+            strict_content_verify: false,
             post_backup_action: PostBackupAction::None,
         }
     }
@@ -468,6 +472,8 @@ pub struct FileEntry {
     #[serde(default)]
     pub ctime_unix: Option<i64>,
     #[serde(default)]
+    pub ctime_nsec: u32,
+    #[serde(default)]
     pub permissions: u32,
     /// Ordered BLAKE3 chunk hashes (hex) composing this file.
     #[serde(default)]
@@ -491,6 +497,8 @@ pub struct CachedFileEntry {
     pub inode: Option<u64>,
     #[serde(default)]
     pub ctime_unix: Option<i64>,
+    #[serde(default)]
+    pub ctime_nsec: u32,
     #[serde(default)]
     pub source_root: Option<String>,
     pub size: u64,

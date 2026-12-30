@@ -43,25 +43,25 @@ struct ImageRepoHeader {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum ImageExtent {
+pub(crate) enum ImageExtent {
     Zero { length: u64 },
     Chunk { hash: String, raw_len: u64 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct DiskImageManifest {
-    format_version: u32,
-    image_id: String,
-    created_at: DateTime<Utc>,
-    source_device: String,
-    total_bytes: u64,
-    allocated_bytes: u64,
-    zero_blocks_skipped: u64,
-    blake3_digest: String,
-    encrypted: bool,
-    key_header: Option<RepoKeyHeader>,
-    extents: Vec<ImageExtent>,
-    disk_layout: Vec<DiskInfo>,
+pub(crate) struct DiskImageManifest {
+    pub(crate) format_version: u32,
+    pub(crate) image_id: String,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) source_device: String,
+    pub(crate) total_bytes: u64,
+    pub(crate) allocated_bytes: u64,
+    pub(crate) zero_blocks_skipped: u64,
+    pub(crate) blake3_digest: String,
+    pub(crate) encrypted: bool,
+    pub(crate) key_header: Option<RepoKeyHeader>,
+    pub(crate) extents: Vec<ImageExtent>,
+    pub(crate) disk_layout: Vec<DiskInfo>,
 }
 
 /// Returns `true` if the current process has Administrator (Windows) or root (Linux) privileges.
@@ -506,6 +506,7 @@ pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
         {
             let trimmed = req.source_device.trim().trim_start_matches(r"\\.\");
             if req.use_vss
+                && is_device_path(&req.source_device)
                 && trimmed.len() >= 2
                 && trimmed.as_bytes()[1] == b':'
                 && trimmed.as_bytes()[0].is_ascii_alphabetic()
@@ -580,7 +581,14 @@ pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
         let chunk_dir = chunks_dir.join(shard);
         let chunk_path = chunk_dir.join(&hash);
 
-        if chunk_path.exists() {
+        // R07: Cryptographically verify existing image chunk before reusing it; heal from source if corrupt!
+        let existing_valid = if chunk_path.exists() {
+            verify_existing_image_chunk(&chunk_path, master_key.as_ref(), &hash, slice.len())
+        } else {
+            false
+        };
+
+        if existing_valid {
             chunks_reused += 1;
         } else {
             fs::create_dir_all(&chunk_dir)?;
@@ -638,6 +646,63 @@ pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
         encrypted,
         duration_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// Cryptographically verify an existing on-disk image chunk before reusing it (R07).
+fn verify_existing_image_chunk(
+    chunk_path: &Path,
+    master_key: Option<&MasterKey>,
+    expected_hash: &str,
+    expected_raw_len: usize,
+) -> bool {
+    let Ok(payload) = fs::read(chunk_path) else {
+        return false;
+    };
+    let compressed = match master_key {
+        Some(key) => match key.decrypt(&payload) {
+            Ok(d) => d,
+            Err(_) => return false,
+        },
+        None => payload,
+    };
+    let Ok(raw) = zstd::decode_all(compressed.as_slice()) else {
+        return false;
+    };
+    if raw.len() != expected_raw_len {
+        return false;
+    }
+    blake3::hash(&raw).to_hex().as_str() == expected_hash
+}
+
+/// Block cloning a physical disk onto one of its own partitions, a partition onto its parent disk,
+/// or two paths belonging to the same physical disk/partition (S04).
+pub fn check_clone_source_target_distinct(
+    source_device: &str,
+    target_device: &str,
+    disks: &[DiskInfo],
+) -> Result<()> {
+    let norm = |s: &str| s.trim().to_ascii_lowercase();
+    let s_norm = norm(source_device);
+    let t_norm = norm(target_device);
+    if s_norm == t_norm {
+        return Err(HavenError::InvalidConfig(
+            "Source and target devices must be different".into(),
+        ));
+    }
+    for d in disks {
+        let d_id = norm(&d.id);
+        let src_is_disk = d_id == s_norm;
+        let dst_is_disk = d_id == t_norm;
+        let src_is_part = d.partitions.iter().any(|p| norm(&p.id) == s_norm);
+        let dst_is_part = d.partitions.iter().any(|p| norm(&p.id) == t_norm);
+        if (src_is_disk && dst_is_part) || (src_is_part && dst_is_disk) {
+            return Err(HavenError::InvalidConfig(format!(
+                "Refusing to clone between disk '{}' and its own partition",
+                d.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn locate_image_chunk(repo: &Path, hash: &str) -> Result<PathBuf> {
@@ -1028,6 +1093,9 @@ pub fn clone_disk(req: &DiskCloneRequest) -> Result<DiskCloneReport> {
     let inventory_res = list_disks();
     let inventory_ref = inventory_res.as_deref().map_err(|e| HavenError::Storage(e.to_string()));
     enforce_target_safety_with_inventory(&req.target_device, &req.confirm_target_serial, inventory_ref)?;
+    if let Ok(ref disks) = inventory_res {
+        check_clone_source_target_distinct(&req.source_device, &req.target_device, disks)?;
+    }
 
     let mut src = File::open(&req.source_device).map_err(|e| {
         HavenError::Storage(format!(
@@ -1035,7 +1103,17 @@ pub fn clone_disk(req: &DiskCloneRequest) -> Result<DiskCloneReport> {
             req.source_device
         ))
     })?;
-    let src_len = src.metadata().ok().filter(|m| m.is_file()).map(|m| m.len());
+    let src_len = src
+        .metadata()
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .or_else(|| {
+            inventory_res
+                .as_ref()
+                .ok()
+                .and_then(|disks| matched_target_size_bytes(&req.source_device, disks))
+        });
     if let (Some(need), Ok(ref disks)) = (src_len, &inventory_res) {
         if let Some(cap) = matched_target_size_bytes(&req.target_device, disks) {
             if cap > 0 && cap < need {

@@ -18,6 +18,15 @@ use crate::platform::resolve_usb_target_path;
 #[async_trait]
 pub trait StorageBackend: Send + Sync {
     async fn put(&self, key: &str, data: Vec<u8>) -> Result<()>;
+    /// Atomically create `key` only if it does not already exist. Returns `Ok(true)` if created,
+    /// `Ok(false)` if it already exists. Backends with native conditional creation override this (S01).
+    async fn put_if_absent(&self, key: &str, data: Vec<u8>) -> Result<bool> {
+        if self.exists(key).await? {
+            return Ok(false);
+        }
+        self.put(key, data).await?;
+        Ok(true)
+    }
     async fn get(&self, key: &str) -> Result<Vec<u8>>;
     async fn exists(&self, key: &str) -> Result<bool>;
     async fn delete(&self, key: &str) -> Result<()>;

@@ -99,6 +99,11 @@ impl StorageBackend for RetryingBackend {
         }
     }
 
+    async fn put_if_absent(&self, key: &str, data: Vec<u8>) -> Result<bool> {
+        self.retry_op("put_if_absent", || self.inner.put_if_absent(key, data.clone()))
+            .await
+    }
+
     async fn get(&self, key: &str) -> Result<Vec<u8>> {
         self.retry_op("get", || self.inner.get(key)).await
     }
