@@ -439,12 +439,35 @@ fn open_or_init_image_repo(
 pub fn is_device_path(path: &str) -> bool {
     let trimmed = path.trim();
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("/dev/") || lower.starts_with(r"\\.\") || lower.starts_with(r"\\?\") {
+    if lower.starts_with("/dev/") || lower.starts_with(r"\\.\") {
         return true;
     }
-    // Bare Windows drive root like `C:` or `C:\`
-    let b = lower.as_bytes();
-    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b == [b[0], b':', b'\\'] || b == [b[0], b':', b'/']) {
+    // `std::fs::canonicalize` on Windows prefixes regular files with `\\?\C:\...`.
+    // Only treat `\\?\` as a device when it targets a raw device namespace or bare drive root.
+    let check = if let Some(rest) = lower.strip_prefix(r"\\?\") {
+        if rest.starts_with("unc\\") {
+            return false;
+        }
+        if rest.starts_with("physicaldrive")
+            || rest.starts_with("volume{")
+            || rest.starts_with("globalroot\\")
+            || rest.starts_with("scsi#")
+            || rest.starts_with("ide#")
+            || rest.starts_with("nvme#")
+        {
+            return true;
+        }
+        rest
+    } else {
+        lower.as_str()
+    };
+    // Bare Windows drive root like `C:` or `C:\` (not regular file paths like `C:\dir\out.img`).
+    let b = check.as_bytes();
+    if b.len() >= 2
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b.len() == 2 || b == [b[0], b':', b'\\'] || b == [b[0], b':', b'/'])
+    {
         return true;
     }
     #[cfg(unix)]

@@ -3,7 +3,8 @@ use haven_core::anomaly::analyze_snapshot_anomaly;
 use haven_core::cdp::{spawn_cdp_watcher, CdpDebouncer};
 use haven_core::db::HavenDb;
 use haven_core::disks::{
-    clone_disk, create_disk_image, enforce_target_safety_with_inventory, restore_disk_image,
+    clone_disk, create_disk_image, enforce_target_safety_with_inventory, is_device_path,
+    restore_disk_image,
 };
 use haven_core::engine::{
     delete_snapshot, load_snapshot, prune_repository, restore_snapshot, run_backup,
@@ -634,6 +635,11 @@ fn h23_device_safety_fails_closed_on_unknown_error_system_and_bad_serial() {
     assert!(enforce_target_safety_with_inventory("/dev/sdb", "WRONG", Ok(&fake_disks)).is_err());
     assert!(enforce_target_safety_with_inventory("/dev/sdb", "USB-999", Ok(&fake_disks)).is_ok());
     assert!(enforce_target_safety_with_inventory("/tmp/safe.img", "", Ok(&[])).is_ok());
+    assert!(!is_device_path(r"\\?\C:\Users\alice\out.img"));
+    assert!(!is_device_path(r"\\?\UNC\nas\share\out.img"));
+    assert!(is_device_path(r"\\?\C:\"));
+    assert!(is_device_path(r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}\"));
+    assert!(is_device_path(r"\\.\PhysicalDrive1"));
 }
 
 #[test]
