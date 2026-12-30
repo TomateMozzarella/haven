@@ -13,22 +13,27 @@ use haven_core::db::HavenDb;
 use haven_core::engine::{
     delete_snapshot, dry_run_backup, dry_run_restore, inspect_existing_repo, list_file_versions,
     list_repo_snapshots, load_snapshot, prune_repository, restore_snapshot,
-    run_backup_with_context, verify_repository_sample, BackupContext, RunControl,
+    run_backup_with_run_id, validate_target_source_overlap, verify_repository_sample,
+    BackupContext, RunControl,
 };
-use haven_core::model::{BackupJob, PostBackupAction, RunRecord, RunStatus, UpdateInfo};
-use haven_core::platform::trigger_post_backup_power_action;
+use haven_core::model::{
+    BackupJob, BackupMode, PostBackupAction, RunRecord, RunStatus, StorageTarget, UpdateInfo,
+};
+use haven_core::platform::{resolve_usb_target_path, trigger_post_backup_power_action};
+use haven_core::secrets;
 use haven_core::storage::create_backend;
 use haven_core::{default_db_path, APP_VERSION};
 use haven_ipc::{
     bind_listener, cleanup_stale_socket, DaemonEvent, DaemonStatusInfo, IpcRequest, IpcResponse,
+    MAX_IPC_LINE_BYTES,
 };
 use interprocess::local_socket::traits::tokio::Listener as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessesToUpdate, System};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{broadcast, Notify};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{broadcast, Notify, OwnedMutexGuard};
 use tracing::{error, info, warn};
 use tray::{TrayBridge, TrayVisualState};
 use uuid::Uuid;
@@ -37,12 +42,28 @@ struct DaemonState {
     db: HavenDb,
     started_at: Instant,
     active_runs: Mutex<HashMap<String, Arc<RunControl>>>,
+    repo_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    cdp_pending_rerun: Mutex<HashSet<String>>,
+    usb_present: Mutex<HashMap<String, bool>>,
     latest_update: Mutex<Option<UpdateInfo>>,
     mounts: haven_core::mount::SnapshotMountManager,
     cdp_watchers: Mutex<HashMap<String, haven_core::cdp::CdpWatcherHandle>>,
     events_tx: broadcast::Sender<DaemonEvent>,
     tray_bridge: Arc<TrayBridge>,
     shutdown: Arc<Notify>,
+}
+
+fn canonical_repo_lock_key(target: &StorageTarget) -> String {
+    match target {
+        StorageTarget::Local { path, .. } => {
+            let trimmed = path.trim();
+            let canon = std::fs::canonicalize(trimmed)
+                .map(|p| p.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_else(|_| trimmed.to_ascii_lowercase());
+            format!("local:{canon}")
+        }
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
 }
 
 impl DaemonState {
@@ -53,6 +74,9 @@ impl DaemonState {
             db,
             started_at: Instant::now(),
             active_runs: Mutex::new(HashMap::new()),
+            repo_locks: Mutex::new(HashMap::new()),
+            cdp_pending_rerun: Mutex::new(HashSet::new()),
+            usb_present: Mutex::new(HashMap::new()),
             latest_update: Mutex::new(None),
             mounts: haven_core::mount::SnapshotMountManager::new(),
             cdp_watchers: Mutex::new(HashMap::new()),
@@ -64,9 +88,20 @@ impl DaemonState {
         state
     }
 
+    async fn repo_lock(&self, target: &StorageTarget) -> OwnedMutexGuard<()> {
+        let key = canonical_repo_lock_key(target);
+        let mtx = {
+            let mut map = self.repo_locks.lock().unwrap();
+            Arc::clone(
+                map.entry(key)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        mtx.lock_owned().await
+    }
+
     /// Reconcile real-time OS filesystem watchers for all enabled CDP jobs.
     fn sync_cdp_watchers(self: &Arc<Self>) {
-        // Drop existing watchers cleanly before rebuilding
         {
             let mut map = self.cdp_watchers.lock().unwrap();
             map.clear();
@@ -76,7 +111,7 @@ impl DaemonState {
         };
         let rt = tokio::runtime::Handle::current();
         for job in jobs {
-            if !job.enabled || job.backup_mode != haven_core::model::BackupMode::Cdp {
+            if !job.enabled || job.backup_mode != BackupMode::Cdp {
                 continue;
             }
             let st = Arc::clone(self);
@@ -85,16 +120,20 @@ impl DaemonState {
             let pause_battery = job.performance.pause_on_battery;
             let pause_metered = job.performance.pause_on_metered;
             let rt_cb = rt.clone();
-            if let Ok(handle) = haven_core::cdp::spawn_cdp_watcher(
+            match haven_core::cdp::spawn_cdp_watcher(
                 job.id.clone(),
                 job.sources.clone(),
                 job.cdp_debounce_secs,
                 move |changed_count| {
                     if pause_battery && scheduler::is_on_battery() {
-                        return;
+                        return false;
                     }
                     if pause_metered && scheduler::is_metered_connection() {
-                        return;
+                        return false;
+                    }
+                    if st.active_runs.lock().unwrap().contains_key(&jid) {
+                        st.cdp_pending_rerun.lock().unwrap().insert(jid.clone());
+                        return true;
                     }
                     let st2 = Arc::clone(&st);
                     let jid2 = jid.clone();
@@ -107,11 +146,26 @@ impl DaemonState {
                                 "CDP detected {changed_count} change(s) in '{jname2}' — starting micro-snapshot"
                             ),
                         );
-                        let _ = st2.spawn_backup(jid2);
+                        if let Err(e) = st2.spawn_backup_ex(jid2.clone(), false) {
+                            // If a concurrent run raced in, retain pending flag so it runs right after.
+                            st2.cdp_pending_rerun.lock().unwrap().insert(jid2.clone());
+                            warn!(job_id = %jid2, error = %e, "CDP backup deferred");
+                        }
                     });
+                    true
                 },
             ) {
-                self.cdp_watchers.lock().unwrap().insert(job.id, handle);
+                Ok(handle) => {
+                    self.cdp_watchers.lock().unwrap().insert(job.id, handle);
+                }
+                Err(e) => {
+                    warn!(job_id = %job.id, error = %e, "Failed to start CDP watcher");
+                    let _ = self.db.add_log(
+                        "warn",
+                        Some(&job.id),
+                        &format!("CDP watcher could not start for '{}': {e}", job.name),
+                    );
+                }
             }
         }
     }
@@ -146,17 +200,18 @@ impl DaemonState {
     }
 
     fn spawn_backup(self: &Arc<Self>, job_id: String) -> Result<String> {
-        let mut job = self.db.get_job(&job_id)?;
+        self.spawn_backup_ex(job_id, false)
+    }
+
+    fn spawn_backup_ex(self: &Arc<Self>, job_id: String, is_scheduled: bool) -> Result<String> {
+        let job = self.db.get_job(&job_id)?;
+        let control = RunControl::new();
         {
-            let runs = self.active_runs.lock().unwrap();
+            // Single-lock check + insert guarantees no concurrent duplicate run for the same job (H13).
+            let mut runs = self.active_runs.lock().unwrap();
             if runs.contains_key(&job_id) {
                 return Err(anyhow::anyhow!("Job '{}' is already running", job.name));
             }
-        }
-
-        let control = RunControl::new();
-        {
-            let mut runs = self.active_runs.lock().unwrap();
             runs.insert(job_id.clone(), control.clone());
         }
         self.tray_bridge.set_state(TrayVisualState::Active(0));
@@ -172,6 +227,8 @@ impl DaemonState {
                 .db
                 .add_log("info", Some(&job.id), &format!("Starting backup '{}'", job.name));
 
+            let _repo_guard = state.repo_lock(&job.target).await;
+
             let file_cache = state.db.load_file_cache(&job.id).ok();
             let prev_snaps = state
                 .db
@@ -185,12 +242,13 @@ impl DaemonState {
                 let _ = tx.send(DaemonEvent::Progress(prog));
             });
 
-            let result = run_backup_with_context(
+            let result = run_backup_with_run_id(
                 &job,
                 BackupContext {
                     file_cache: file_cache.as_ref(),
                     previous_snapshots: &prev_snaps,
                 },
+                run_id.clone(),
                 control.clone(),
                 Some(cb),
             )
@@ -205,7 +263,7 @@ impl DaemonState {
                     .and_then(|list| list.into_iter().next())
                     .map(|s| s.id);
                 if let Some(pid) = prev_id {
-                    haven_core::engine::load_snapshot(&job, &pid)
+                    load_snapshot(&job, &pid)
                         .await
                         .map(|s| s.files)
                         .unwrap_or_default()
@@ -217,15 +275,61 @@ impl DaemonState {
             };
 
             let mut anomaly_triggered = false;
+            let mut had_partial_or_replica_issue = false;
             let (status, files, orig, stored, snap_id, mut msg) = match result {
                 Ok(snap) => {
-                    let _ = state.db.cache_snapshot(&snap);
-                    let _ = state.db.save_file_cache(&job.id, &snap.files);
+                    if let Err(e) = state.db.cache_snapshot(&snap) {
+                        warn!(job_id = %job.id, error = %e, "Failed to cache snapshot metadata");
+                        let _ = state.db.add_log(
+                            "warn",
+                            Some(&job.id),
+                            &format!("Failed to cache snapshot metadata: {e}"),
+                        );
+                    }
                     let mut msg = format!(
                         "Backup completed: {} files ({} bytes stored)",
                         snap.total_files, snap.stored_bytes
                     );
                     let mut run_status = RunStatus::Success;
+
+                    if !snap.partial_errors.is_empty() {
+                        had_partial_or_replica_issue = true;
+                        run_status = RunStatus::Warning;
+                        let summary = format!(
+                            "{} file(s) had read/stat errors during backup",
+                            snap.partial_errors.len()
+                        );
+                        let _ = state.db.add_log("warn", Some(&job.id), &summary);
+                        for pe in snap.partial_errors.iter().take(10) {
+                            let _ = state.db.add_log("warn", Some(&job.id), pe);
+                        }
+                        msg.push_str(&format!(" · {summary}"));
+                    }
+
+                    if job.replication_target.is_some() && !snap.replicated {
+                        had_partial_or_replica_issue = true;
+                        run_status = RunStatus::Warning;
+                        let rm = "3-2-1 replication did not complete — check secondary target";
+                        let _ = state.db.add_log("warn", Some(&job.id), rm);
+                        msg.push_str(&format!(" · {rm}"));
+                    }
+
+                    // Only refresh fast-skip file cache on clean, complete runs (H06).
+                    if !had_partial_or_replica_issue {
+                        if let Err(e) =
+                            state
+                                .db
+                                .save_file_cache_with_roots(&job.id, &snap.files, &snap.source_roots)
+                        {
+                            warn!(job_id = %job.id, error = %e, "Failed to update file cache");
+                            let _ = state.db.add_log(
+                                "warn",
+                                Some(&job.id),
+                                &format!("Failed to update fast-skip cache: {e}"),
+                            );
+                        }
+                    }
+
                     if job.anomaly_detection_enabled && !prev_snap_files.is_empty() {
                         let report = haven_core::anomaly::analyze_snapshot_anomaly(
                             &prev_snap_files,
@@ -241,7 +345,11 @@ impl DaemonState {
                             }
                         }
                     }
-                    let _ = state.db.add_log("info", Some(&job.id), &msg);
+                    let _ = state.db.add_log(
+                        if run_status == RunStatus::Success { "info" } else { "warn" },
+                        Some(&job.id),
+                        &msg,
+                    );
                     (
                         run_status,
                         snap.total_files,
@@ -265,13 +373,68 @@ impl DaemonState {
 
             let mut final_status = status;
 
-            // Automatic post-backup maintenance: GFS prune (suspended on anomaly or append-only!) and sample bit-rot verification.
+            // Maintenance order (H02): ALWAYS run sample verification BEFORE any auto-prune or CDP compaction.
             if final_status == RunStatus::Success || final_status == RunStatus::Warning {
-                if job.auto_prune_after_backup && !anomaly_triggered && !job.append_only {
+                let mut verify_ok = true;
+                if job.verify_sample_percent > 0 {
+                    match verify_repository_sample(&job, job.verify_sample_percent).await {
+                        Ok(vr) if vr.ok => {
+                            let vm = format!(
+                                "Sample verify ({}%) OK: {} chunk(s)",
+                                job.verify_sample_percent, vr.chunks_checked
+                            );
+                            let _ = state.db.add_log("info", Some(&job.id), &vm);
+                        }
+                        Ok(vr) => {
+                            verify_ok = false;
+                            let vm = format!(
+                                "Sample verify detected integrity issues: {} missing, {} corrupted, {} corrupt manifests",
+                                vr.chunks_missing.len(),
+                                vr.chunks_corrupted.len(),
+                                vr.corrupt_manifests.len()
+                            );
+                            let _ = state.db.add_log("error", Some(&job.id), &vm);
+                            msg.push_str(&format!(" · {vm}"));
+                            final_status = RunStatus::Warning;
+                        }
+                        Err(e) => {
+                            verify_ok = false;
+                            let _ = state.db.add_log(
+                                "warn",
+                                Some(&job.id),
+                                &format!("Sample verify failed: {e}"),
+                            );
+                            final_status = RunStatus::Warning;
+                        }
+                    }
+                }
+
+                let should_prune = if job.auto_prune_after_backup {
+                    true
+                } else if job.backup_mode == BackupMode::Cdp && job.cdp_compact_after_count > 0 {
+                    state
+                        .db
+                        .list_cached_snapshots(Some(&job.id))
+                        .map(|list| list.len() > job.cdp_compact_after_count)
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+
+                if should_prune
+                    && verify_ok
+                    && !anomaly_triggered
+                    && !had_partial_or_replica_issue
+                    && !job.append_only
+                {
                     match prune_repository(&job).await {
                         Ok(report) => {
                             if let Ok(snaps) = list_repo_snapshots(&job).await {
-                                let _ = state.db.replace_cached_snapshots(&job.id, &snaps);
+                                let owned: Vec<_> =
+                                    snaps.into_iter().filter(|s| s.job_id == job.id).collect();
+                                if let Err(e) = state.db.replace_cached_snapshots(&job.id, &owned) {
+                                    warn!(job_id = %job.id, error = %e, "Failed to update snapshot cache after prune");
+                                }
                             }
                             let pm = format!(
                                 "Auto-prune: removed {} snapshot(s), reclaimed {} bytes",
@@ -284,40 +447,17 @@ impl DaemonState {
                             let _ = state.db.add_log(
                                 "warn",
                                 Some(&job.id),
-                                &format!("Auto-prune failed: {e}"),
+                                &format!("Auto-prune aborted/failed: {e}"),
                             );
                             final_status = RunStatus::Warning;
                         }
                     }
-                }
-                if job.verify_sample_percent > 0 {
-                    match verify_repository_sample(&job, job.verify_sample_percent).await {
-                        Ok(vr) if vr.ok => {
-                            let vm = format!(
-                                "Sample verify ({}%) OK: {} chunk(s)",
-                                job.verify_sample_percent, vr.chunks_checked
-                            );
-                            let _ = state.db.add_log("info", Some(&job.id), &vm);
-                        }
-                        Ok(vr) => {
-                            let vm = format!(
-                                "Sample verify detected integrity issues: {} missing, {} corrupted",
-                                vr.chunks_missing.len(),
-                                vr.chunks_corrupted.len()
-                            );
-                            let _ = state.db.add_log("error", Some(&job.id), &vm);
-                            msg.push_str(&format!(" · {vm}"));
-                            final_status = RunStatus::Warning;
-                        }
-                        Err(e) => {
-                            let _ = state.db.add_log(
-                                "warn",
-                                Some(&job.id),
-                                &format!("Sample verify failed: {e}"),
-                            );
-                            final_status = RunStatus::Warning;
-                        }
-                    }
+                } else if should_prune && (!verify_ok || had_partial_or_replica_issue || anomaly_triggered) {
+                    let _ = state.db.add_log(
+                        "warn",
+                        Some(&job.id),
+                        "Auto-prune skipped because verification, replication, anomaly check, or source reads reported issues",
+                    );
                 }
             }
 
@@ -343,17 +483,35 @@ impl DaemonState {
                 snapshot_id: snap_id,
                 message: Some(msg.clone()),
             };
-            let _ = state.db.record_run(&rec);
+            if let Err(e) = state.db.record_run(&rec) {
+                error!(job_id = %job.id, error = %e, "Failed to persist backup run record");
+            }
 
-            job.last_run_at = Some(Utc::now());
-            job.last_status = Some(final_status);
-            let _ = state.db.upsert_job(&job);
+            // Update ONLY run state fields on existing job so concurrent edits/deletions are preserved (H34, H36).
+            if let Err(e) =
+                state
+                    .db
+                    .update_job_run_state(&job.id, Utc::now(), final_status, is_scheduled)
+            {
+                warn!(job_id = %job.id, error = %e, "Failed to update job run state");
+            }
+
+            drop(_repo_guard);
 
             let no_other_runs = {
                 let mut runs = state.active_runs.lock().unwrap();
                 runs.remove(&job.id);
                 runs.is_empty()
             };
+
+            let rerun_cdp = state.cdp_pending_rerun.lock().unwrap().remove(&job.id);
+            if rerun_cdp {
+                let st_cdp = Arc::clone(&state);
+                let jid_cdp = job.id.clone();
+                tokio::spawn(async move {
+                    let _ = st_cdp.spawn_backup_ex(jid_cdp, false);
+                });
+            }
 
             let is_err = final_status == RunStatus::Failed || final_status == RunStatus::Warning;
             state.sync_idle_tray_state(final_status == RunStatus::Failed);
@@ -377,6 +535,7 @@ impl DaemonState {
             }
 
             if final_status == RunStatus::Success
+                && !had_partial_or_replica_issue
                 && no_other_runs
                 && job.performance.post_backup_action != PostBackupAction::None
             {
@@ -438,10 +597,18 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
         }
         IpcRequest::DaemonStatus => IpcResponse::success(state.status_info()),
         IpcRequest::ListJobs => match state.db.list_jobs() {
-            Ok(jobs) => IpcResponse::success(jobs),
+            Ok(jobs) => {
+                let redacted: Vec<_> = jobs.iter().map(secrets::redact_job).collect();
+                IpcResponse::success(redacted)
+            }
             Err(e) => IpcResponse::err(e.to_string()),
         },
-        IpcRequest::UpsertJob(mut job) => {
+        IpcRequest::UpsertJob(incoming) => {
+            let existing = state.db.get_job(&incoming.id).ok();
+            let mut job = secrets::merge_redacted_job(&incoming, existing.as_ref());
+            if let Err(e) = validate_target_source_overlap(&job) {
+                return IpcResponse::err(e.to_string());
+            }
             job.updated_at = Utc::now();
             match state.db.upsert_job(&job) {
                 Ok(()) => {
@@ -452,7 +619,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
                         Some(&job.id),
                         &format!("Saved backup job '{}'", job.name),
                     );
-                    IpcResponse::success(job)
+                    IpcResponse::success(secrets::redact_job(&job))
                 }
                 Err(e) => IpcResponse::err(e.to_string()),
             }
@@ -460,7 +627,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
         IpcRequest::DeleteJob { job_id } => match state.db.delete_job(&job_id) {
             Ok(()) => {
                 state.refresh_tray_jobs();
-                    state.sync_cdp_watchers();
+                state.sync_cdp_watchers();
                 let _ = state.db.add_log("warn", Some(&job_id), "Deleted backup job");
                 IpcResponse::success(true)
             }
@@ -477,7 +644,6 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
                     if let Err(e) = state.db.upsert_job(&job) {
                         return IpcResponse::err(e.to_string());
                     }
-                    // Rewrite cached snapshot job_id to link seamlessly with the newly imported job.
                     let mapped_snaps: Vec<_> = snaps
                         .into_iter()
                         .map(|mut s| {
@@ -501,7 +667,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
                         ),
                     );
                     IpcResponse::success(serde_json::json!({
-                        "job": job,
+                        "job": secrets::redact_job(&job),
                         "snapshots_imported": count
                     }))
                 }
@@ -509,32 +675,65 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             }
         }
         IpcRequest::SyncRepoSnapshots { job_id } => match state.db.get_job(&job_id) {
-            Ok(job) => match list_repo_snapshots(&job).await {
-                Ok(snaps) => {
-                    let mapped: Vec<_> = snaps
-                        .into_iter()
-                        .map(|mut s| {
-                            s.job_id = job.id.clone();
-                            s
-                        })
-                        .collect();
-                    let count = mapped.len();
-                    if let Err(e) = state.db.replace_cached_snapshots(&job.id, &mapped) {
-                        return IpcResponse::err(e.to_string());
+            Ok(job) => {
+                let _repo_guard = state.repo_lock(&job.target).await;
+                match list_repo_snapshots(&job).await {
+                    Ok(snaps) => {
+                        let is_imported_dr = job.sources.is_empty();
+                        let mapped: Vec<_> = snaps
+                            .into_iter()
+                            .filter(|s| is_imported_dr || s.job_id == job.id)
+                            .map(|mut s| {
+                                if is_imported_dr {
+                                    s.job_id = job.id.clone();
+                                }
+                                s
+                            })
+                            .collect();
+                        let count = mapped.len();
+                        if let Err(e) = state.db.replace_cached_snapshots(&job.id, &mapped) {
+                            return IpcResponse::err(e.to_string());
+                        }
+                        IpcResponse::success(serde_json::json!({ "snapshots_synced": count }))
                     }
-                    IpcResponse::success(serde_json::json!({ "snapshots_synced": count }))
+                    Err(e) => IpcResponse::err(e.to_string()),
                 }
-                Err(e) => IpcResponse::err(e.to_string()),
-            },
+            }
             Err(e) => IpcResponse::err(e.to_string()),
         },
-        IpcRequest::TestTarget(target) => match create_backend(&target) {
-            Ok(backend) => match backend.test_connection().await {
-                Ok(msg) => IpcResponse::success(msg),
+        IpcRequest::TestTarget(mut target) => {
+            if let Ok(jobs) = state.db.list_jobs() {
+                for j in &jobs {
+                    let match_primary = std::mem::discriminant(&j.target) == std::mem::discriminant(&target);
+                    if match_primary {
+                        let candidate = target.clone();
+                        let mut merged = candidate;
+                        secrets::merge_redacted_target(&mut merged, Some(&j.target));
+                        if merged != target {
+                            target = merged;
+                            break;
+                        }
+                    }
+                    if let Some(ref rep) = j.replication_target {
+                        if std::mem::discriminant(rep) == std::mem::discriminant(&target) {
+                            let mut merged = target.clone();
+                            secrets::merge_redacted_target(&mut merged, Some(rep));
+                            if merged != target {
+                                target = merged;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            match create_backend(&target) {
+                Ok(backend) => match backend.test_connection().await {
+                    Ok(msg) => IpcResponse::success(msg),
+                    Err(e) => IpcResponse::err(e.to_string()),
+                },
                 Err(e) => IpcResponse::err(e.to_string()),
-            },
-            Err(e) => IpcResponse::err(e.to_string()),
-        },
+            }
+        }
         IpcRequest::RunBackup { job_id } => match state.spawn_backup(job_id) {
             Ok(run_id) => IpcResponse::success(serde_json::json!({ "run_id": run_id })),
             Err(e) => IpcResponse::err(e.to_string()),
@@ -617,13 +816,18 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             job_id,
             snapshot_id,
         } => match state.db.get_job(&job_id) {
-            Ok(job) => match delete_snapshot(&job, &snapshot_id).await {
-                Ok(()) => {
-                    let _ = state.db.delete_cached_snapshot(&snapshot_id);
-                    IpcResponse::success(true)
+            Ok(job) => {
+                let _repo_guard = state.repo_lock(&job.target).await;
+                match delete_snapshot(&job, &snapshot_id).await {
+                    Ok(()) => {
+                        if let Err(e) = state.db.delete_cached_snapshot(&snapshot_id) {
+                            warn!(snapshot_id = %snapshot_id, error = %e, "Failed to delete cached snapshot");
+                        }
+                        IpcResponse::success(true)
+                    }
+                    Err(e) => IpcResponse::err(e.to_string()),
                 }
-                Err(e) => IpcResponse::err(e.to_string()),
-            },
+            }
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::DryRunRestore(req) => match state.db.get_job(&req.job_id) {
@@ -676,30 +880,39 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::PruneJob { job_id } => match state.db.get_job(&job_id) {
-            Ok(job) => match prune_repository(&job).await {
-                Ok(report) => {
-                    if let Ok(snaps) = list_repo_snapshots(&job).await {
-                        let mapped: Vec<_> = snaps
-                            .into_iter()
-                            .map(|mut s| {
-                                s.job_id = job.id.clone();
-                                s
-                            })
-                            .collect();
-                        let _ = state.db.replace_cached_snapshots(&job.id, &mapped);
+            Ok(job) => {
+                let _repo_guard = state.repo_lock(&job.target).await;
+                match prune_repository(&job).await {
+                    Ok(report) => {
+                        if let Ok(snaps) = list_repo_snapshots(&job).await {
+                            let is_imported_dr = job.sources.is_empty();
+                            let mapped: Vec<_> = snaps
+                                .into_iter()
+                                .filter(|s| is_imported_dr || s.job_id == job.id)
+                                .map(|mut s| {
+                                    if is_imported_dr {
+                                        s.job_id = job.id.clone();
+                                    }
+                                    s
+                                })
+                                .collect();
+                            if let Err(e) = state.db.replace_cached_snapshots(&job.id, &mapped) {
+                                warn!(job_id = %job.id, error = %e, "Failed to update snapshot cache after prune");
+                            }
+                        }
+                        let _ = state.db.add_log(
+                            "info",
+                            Some(&job.id),
+                            &format!(
+                                "Prune complete: removed {} snapshots, reclaimed {} bytes",
+                                report.snapshots_removed, report.bytes_reclaimed
+                            ),
+                        );
+                        IpcResponse::success(report)
                     }
-                    let _ = state.db.add_log(
-                        "info",
-                        Some(&job.id),
-                        &format!(
-                            "Prune complete: removed {} snapshots, reclaimed {} bytes",
-                            report.snapshots_removed, report.bytes_reclaimed
-                        ),
-                    );
-                    IpcResponse::success(report)
+                    Err(e) => IpcResponse::err(e.to_string()),
                 }
-                Err(e) => IpcResponse::err(e.to_string()),
-            },
+            }
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::GetStats => match state.db.compute_stats() {
@@ -713,11 +926,13 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             }
         }
         IpcRequest::GetSettings => match state.db.get_settings() {
-            Ok(s) => IpcResponse::success(s),
+            Ok(s) => IpcResponse::success(secrets::redact_settings(&s)),
             Err(e) => IpcResponse::err(e.to_string()),
         },
-        IpcRequest::SaveSettings(settings) => {
-            let prev_autostart = state.db.get_settings().ok().map(|s| s.autostart_daemon);
+        IpcRequest::SaveSettings(incoming) => {
+            let existing = state.db.get_settings().ok();
+            let prev_autostart = existing.as_ref().map(|s| s.autostart_daemon);
+            let settings = secrets::merge_redacted_settings(&incoming, existing.as_ref());
             match state.db.save_settings(&settings) {
                 Ok(()) => {
                     if prev_autostart != Some(settings.autostart_daemon) {
@@ -728,7 +943,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
                             warn!(error = %e, "Failed to update OS autostart entries");
                         }
                     }
-                    IpcResponse::success(settings)
+                    IpcResponse::success(secrets::redact_settings(&settings))
                 }
                 Err(e) => IpcResponse::err(e.to_string()),
             }
@@ -830,43 +1045,62 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             snapshot_id,
             mount_point,
         } => match state.db.get_job(&job_id) {
-            Ok(job) => match state.mounts.prepare_staging_dir(&snapshot_id) {
-                Ok(staging) => {
-                    let req = haven_core::model::RestoreRequest {
-                        job_id: job.id.clone(),
-                        snapshot_id: snapshot_id.clone(),
-                        paths: Vec::new(),
-                        destination: staging.to_string_lossy().to_string(),
-                        conflict: haven_core::model::ConflictStrategy::Overwrite,
-                        restore_to_original: false,
-                    };
-                    match restore_snapshot(&job, &req).await {
-                        Ok(_) => match state.mounts.register_mount(
-                            snapshot_id.clone(),
-                            job.id.clone(),
-                            job.name.clone(),
-                            staging,
-                            mount_point.as_deref(),
+            Ok(job) => {
+                let snap = match load_snapshot(&job, &snapshot_id).await {
+                    Ok(s) => s,
+                    Err(e) => return IpcResponse::err(e.to_string()),
+                };
+                match state.mounts.prepare_staging_dir(&snapshot_id) {
+                    Ok(staging) => {
+                        if let Err(e) = haven_core::mount::SnapshotMountManager::check_available_space(
+                            &staging,
+                            snap.total_bytes,
                         ) {
-                            Ok(info) => {
-                                let _ = state.db.add_log(
-                                    "info",
-                                    Some(&job.id),
-                                    &format!(
-                                        "Mounted snapshot {} read-only at {}",
-                                        &snapshot_id[..snapshot_id.len().min(8)],
-                                        info.mount_point
-                                    ),
-                                );
-                                IpcResponse::success(info)
+                            state.mounts.discard_staging_dir(&staging);
+                            return IpcResponse::err(e.to_string());
+                        }
+                        let req = haven_core::model::RestoreRequest {
+                            job_id: job.id.clone(),
+                            snapshot_id: snapshot_id.clone(),
+                            paths: Vec::new(),
+                            destination: staging.to_string_lossy().to_string(),
+                            conflict: haven_core::model::ConflictStrategy::Overwrite,
+                            restore_to_original: false,
+                        };
+                        match restore_snapshot(&job, &req).await {
+                            Ok(_) => match state.mounts.register_mount(
+                                snapshot_id.clone(),
+                                job.id.clone(),
+                                job.name.clone(),
+                                staging.clone(),
+                                mount_point.as_deref(),
+                            ) {
+                                Ok(info) => {
+                                    let _ = state.db.add_log(
+                                        "info",
+                                        Some(&job.id),
+                                        &format!(
+                                            "Mounted snapshot {} read-only (temp decrypted copy) at {}",
+                                            &snapshot_id[..snapshot_id.len().min(8)],
+                                            info.mount_point
+                                        ),
+                                    );
+                                    IpcResponse::success(info)
+                                }
+                                Err(e) => {
+                                    state.mounts.discard_staging_dir(&staging);
+                                    IpcResponse::err(e.to_string())
+                                }
+                            },
+                            Err(e) => {
+                                state.mounts.discard_staging_dir(&staging);
+                                IpcResponse::err(e.to_string())
                             }
-                            Err(e) => IpcResponse::err(e.to_string()),
-                        },
-                        Err(e) => IpcResponse::err(e.to_string()),
+                        }
                     }
+                    Err(e) => IpcResponse::err(e.to_string()),
                 }
-                Err(e) => IpcResponse::err(e.to_string()),
-            },
+            }
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::UnmountSnapshot { mount_point } => match state.mounts.unmount(&mount_point) {
@@ -1006,6 +1240,8 @@ async fn main() -> Result<()> {
                 ticker.tick().await;
                 let on_battery = scheduler::is_on_battery();
                 let metered = scheduler::is_metered_connection();
+                let now_utc = Utc::now();
+                let now_local = chrono::Local::now();
                 if let Ok(jobs) = sched_state.db.list_jobs() {
                     for job in jobs {
                         if on_battery && job.performance.pause_on_battery {
@@ -1014,8 +1250,23 @@ async fn main() -> Result<()> {
                         if metered && job.performance.pause_on_metered {
                             continue;
                         }
-                        if scheduler::is_job_due(&job) {
-                            let _ = sched_state.spawn_backup(job.id);
+                        // Edge-triggered USB connect detection: only false -> true triggers (H37).
+                        let usb_just_connected = if let StorageTarget::Local {
+                            ref path,
+                            ref usb_volume_label,
+                            trigger_on_connect: true,
+                        } = job.target
+                        {
+                            let is_present =
+                                resolve_usb_target_path(path, usb_volume_label.as_deref()).is_some();
+                            let mut map = sched_state.usb_present.lock().unwrap();
+                            let prev = map.insert(job.id.clone(), is_present);
+                            prev == Some(false) && is_present
+                        } else {
+                            false
+                        };
+                        if scheduler::is_job_due_at(&job, now_utc, now_local, usb_just_connected) {
+                            let _ = sched_state.spawn_backup_ex(job.id, true);
                         }
                     }
                 }
@@ -1124,38 +1375,60 @@ async fn main() -> Result<()> {
                         let st = Arc::clone(&state);
                         tokio::spawn(async move {
                             let (read_half, mut write_half) = tokio::io::split(stream);
-                            let mut reader = BufReader::new(read_half);
+                            let limited = read_half.take((MAX_IPC_LINE_BYTES + 1) as u64);
+                            let mut reader = BufReader::new(limited);
                             let mut line = String::new();
-                            if let Ok(n) = reader.read_line(&mut line).await {
-                                if n == 0 {
-                                    return;
+                            let read_res = tokio::time::timeout(
+                                Duration::from_secs(30),
+                                reader.read_line(&mut line),
+                            )
+                            .await;
+                            let Ok(Ok(n)) = read_res else {
+                                let resp = IpcResponse::err("IPC read timed out or failed");
+                                if let Ok(mut raw) = serde_json::to_string(&resp) {
+                                    raw.push('\n');
+                                    let _ = write_half.write_all(raw.as_bytes()).await;
                                 }
-                                match serde_json::from_str::<IpcRequest>(line.trim()) {
-                                    Ok(IpcRequest::SubscribeEvents) => {
-                                        let mut rx = st.events_tx.subscribe();
-                                        while let Ok(evt) = rx.recv().await {
-                                            if let Ok(mut raw) = serde_json::to_string(&evt) {
-                                                raw.push('\n');
-                                                if write_half.write_all(raw.as_bytes()).await.is_err() {
-                                                    break;
-                                                }
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            if line.len() > MAX_IPC_LINE_BYTES {
+                                let resp = IpcResponse::err(format!(
+                                    "IPC request exceeds maximum size ({MAX_IPC_LINE_BYTES} bytes)"
+                                ));
+                                if let Ok(mut raw) = serde_json::to_string(&resp) {
+                                    raw.push('\n');
+                                    let _ = write_half.write_all(raw.as_bytes()).await;
+                                }
+                                return;
+                            }
+                            match serde_json::from_str::<IpcRequest>(line.trim()) {
+                                Ok(IpcRequest::SubscribeEvents) => {
+                                    let mut rx = st.events_tx.subscribe();
+                                    while let Ok(evt) = rx.recv().await {
+                                        if let Ok(mut raw) = serde_json::to_string(&evt) {
+                                            raw.push('\n');
+                                            if write_half.write_all(raw.as_bytes()).await.is_err() {
+                                                break;
                                             }
                                         }
                                     }
-                                    Ok(req) => {
-                                        let resp = handle_request(st, req).await;
-                                        if let Ok(mut raw) = serde_json::to_string(&resp) {
-                                            raw.push('\n');
-                                            let _ = write_half.write_all(raw.as_bytes()).await;
-                                            let _ = write_half.flush().await;
-                                        }
+                                }
+                                Ok(req) => {
+                                    let resp = handle_request(st, req).await;
+                                    if let Ok(mut raw) = serde_json::to_string(&resp) {
+                                        raw.push('\n');
+                                        let _ = write_half.write_all(raw.as_bytes()).await;
+                                        let _ = write_half.flush().await;
                                     }
-                                    Err(e) => {
-                                        let resp = IpcResponse::err(format!("Malformed IPC request: {e}"));
-                                        if let Ok(mut raw) = serde_json::to_string(&resp) {
-                                            raw.push('\n');
-                                            let _ = write_half.write_all(raw.as_bytes()).await;
-                                        }
+                                }
+                                Err(e) => {
+                                    let resp = IpcResponse::err(format!("Malformed IPC request: {e}"));
+                                    if let Ok(mut raw) = serde_json::to_string(&resp) {
+                                        raw.push('\n');
+                                        let _ = write_half.write_all(raw.as_bytes()).await;
                                     }
                                 }
                             }

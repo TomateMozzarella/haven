@@ -41,7 +41,27 @@ pub fn analyze_snapshot_anomaly(
         .map(|f| (f.path.as_str(), f))
         .collect();
 
-    // Need a meaningful baseline (at least 10 files) so tiny test/empty folders don't false-positive.
+    let new_regular: HashMap<&str, &FileEntry> = new_files
+        .iter()
+        .filter(|f| !f.is_dir)
+        .map(|f| (f.path.as_str(), f))
+        .collect();
+
+    // Always flag 100% disappearance of a non-empty previous snapshot, even for small folders (<10 files).
+    if !prev_regular.is_empty() && new_regular.is_empty() {
+        return AnomalyReport {
+            triggered: true,
+            modified_pct: 0.0,
+            deleted_pct: 100.0,
+            suspicious_ext_count: 0,
+            summary: Some(format!(
+                "Anomaly warning: all {} previously backed-up file(s) disappeared (100% deleted). Auto-prune suspended for safety.",
+                prev_regular.len()
+            )),
+        };
+    }
+
+    // Need a meaningful baseline (at least 10 files) for percentage-based alerts.
     if prev_regular.len() < 10 {
         return AnomalyReport {
             triggered: false,
@@ -51,12 +71,6 @@ pub fn analyze_snapshot_anomaly(
             summary: None,
         };
     }
-
-    let new_regular: HashMap<&str, &FileEntry> = new_files
-        .iter()
-        .filter(|f| !f.is_dir)
-        .map(|f| (f.path.as_str(), f))
-        .collect();
 
     let mut deleted = 0usize;
     let mut modified = 0usize;
@@ -141,6 +155,9 @@ mod tests {
             is_dir: false,
             size: 1024,
             modified_unix: 1_700_000_000,
+            modified_nsec: 0,
+            inode: None,
+            ctime_unix: None,
             permissions: 0o644,
             chunks: vec![hash.into()],
             file_hash: Some(hash.into()),

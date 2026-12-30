@@ -117,7 +117,16 @@ impl StorageBackend for WebDavBackend {
             .send()
             .await
             .map_err(|e| HavenError::Storage(format!("WebDAV HEAD failed: {e}")))?;
-        Ok(resp.status().is_success())
+        let status = resp.status();
+        if status.is_success() {
+            Ok(true)
+        } else if status.as_u16() == 404 {
+            Ok(false)
+        } else {
+            Err(HavenError::Storage(format!(
+                "WebDAV HEAD '{key}' failed ({status})"
+            )))
+        }
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
@@ -148,37 +157,26 @@ impl StorageBackend for WebDavBackend {
             .send()
             .await
             .map_err(|e| HavenError::Storage(format!("WebDAV PROPFIND failed: {e}")))?;
-        if !resp.status().is_success() && resp.status().as_u16() != 207 {
+        let status = resp.status();
+        if status.as_u16() == 404 {
             return Ok(Vec::new());
         }
-        let xml = resp.text().await.unwrap_or_default();
+        if !status.is_success() && status.as_u16() != 207 {
+            return Err(HavenError::Storage(format!(
+                "WebDAV PROPFIND '{prefix}' failed ({status})"
+            )));
+        }
+        let xml = resp
+            .text()
+            .await
+            .map_err(|e| HavenError::Storage(format!("WebDAV PROPFIND body read failed: {e}")))?;
         let parsed_base = url::Url::parse(&self.base_url).ok();
         let base_path = parsed_base
             .as_ref()
             .map(|u| u.path().trim_end_matches('/').to_string())
             .unwrap_or_default();
 
-        let mut keys = Vec::new();
-        let mut rest = xml.as_str();
-        while let Some(pos) = rest.find("href>") {
-            rest = &rest[pos + 5..];
-            if let Some(end) = rest.find("</") {
-                let href = rest[..end].trim();
-                if !href.ends_with('/') {
-                    let rel = href
-                        .strip_prefix(&base_path)
-                        .unwrap_or(href)
-                        .trim_start_matches('/');
-                    if !rel.is_empty() && !rel.starts_with("http") {
-                        keys.push(rel.to_string());
-                    }
-                }
-                rest = &rest[end + 2..];
-            } else {
-                break;
-            }
-        }
-        Ok(keys)
+        parse_webdav_multistatus_xml(&xml, &base_path)
     }
 
     async fn test_connection(&self) -> Result<String> {
@@ -197,5 +195,117 @@ impl StorageBackend for WebDavBackend {
             )));
         }
         Ok(format!("WebDAV storage reachable at {}", self.base_url))
+    }
+}
+
+pub(crate) fn parse_webdav_multistatus_xml(xml: &str, base_path: &str) -> Result<Vec<String>> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+
+    let mut saw_root = false;
+    let mut closed_root = false;
+    let mut in_response = false;
+    let mut in_href = false;
+    let mut in_collection = false;
+    let mut current_href = String::new();
+    let mut text_buf = String::new();
+    let mut keys = Vec::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                if name.eq_ignore_ascii_case("multistatus") {
+                    saw_root = true;
+                } else if name.eq_ignore_ascii_case("response") {
+                    in_response = true;
+                    in_collection = false;
+                    current_href.clear();
+                } else if in_response && name.eq_ignore_ascii_case("href") {
+                    in_href = true;
+                    text_buf.clear();
+                } else if in_response && name.eq_ignore_ascii_case("collection") {
+                    in_collection = true;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                if in_response && name.eq_ignore_ascii_case("collection") {
+                    in_collection = true;
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if in_href {
+                    let unescaped = t
+                        .unescape()
+                        .map_err(|e| HavenError::Storage(format!("WebDAV XML text error: {e}")))?;
+                    text_buf.push_str(&unescaped);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                if name.eq_ignore_ascii_case("multistatus") {
+                    closed_root = true;
+                } else if name.eq_ignore_ascii_case("href") && in_href {
+                    current_href = text_buf.trim().to_string();
+                    in_href = false;
+                    text_buf.clear();
+                } else if name.eq_ignore_ascii_case("response") && in_response {
+                    if !in_collection && !current_href.is_empty() && !current_href.ends_with('/') {
+                        let href_path = url::Url::parse(&current_href)
+                            .map(|u| u.path().to_string())
+                            .unwrap_or_else(|_| current_href.clone());
+                        let rel = href_path
+                            .strip_prefix(base_path)
+                            .unwrap_or(&href_path)
+                            .trim_start_matches('/');
+                        if !rel.is_empty() {
+                            keys.push(rel.to_string());
+                        }
+                    }
+                    in_response = false;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(HavenError::Storage(format!(
+                    "Malformed WebDAV PROPFIND XML: {e}"
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_root || !closed_root {
+        return Err(HavenError::Storage(
+            "Malformed WebDAV PROPFIND XML: missing or unclosed <multistatus>".into(),
+        ));
+    }
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_webdav_multistatus_and_rejects_malformed() {
+        let xml = r#"<?xml version="1.0"?>
+        <d:multistatus xmlns:d="DAV:">
+          <d:response>
+            <d:href>/dav/haven/</d:href>
+            <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>
+          </d:response>
+          <d:response>
+            <d:href>/dav/haven/packs/p1.pack</d:href>
+            <d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat>
+          </d:response>
+        </d:multistatus>"#;
+        let keys = parse_webdav_multistatus_xml(xml, "/dav/haven").unwrap();
+        assert_eq!(keys, vec!["packs/p1.pack"]);
+        assert!(parse_webdav_multistatus_xml("<d:multistatus><d:response>", "/dav").is_err());
     }
 }

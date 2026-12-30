@@ -190,6 +190,28 @@ impl PathFilter {
         }
         None
     }
+
+    /// Returns `Some(reason)` when an entire directory subtree should be skipped during traversal.
+    /// Does NOT apply `includes` or `max_file_size_bytes`, so positive include rules still descend
+    /// into non-excluded directories to match nested files (H19).
+    pub fn exclude_dir_subtree_reason(&self, abs_path: &Path, rel_path: &Path) -> Option<String> {
+        let normalized = rel_path.to_string_lossy().replace('\\', "/");
+        if self.skip_hidden_files && is_hidden_path(abs_path, rel_path) {
+            return Some("Hidden directory".into());
+        }
+        if self.skip_system_files && is_system_path(abs_path) {
+            return Some("System directory".into());
+        }
+        if self.excludes.is_match(&normalized) || self.excludes.is_match(format!("{normalized}/")) {
+            return Some("Exclude glob / preset".into());
+        }
+        if let Some(ref rx) = self.regex_excludes {
+            if rx.is_match(&normalized) || rx.is_match(&format!("{normalized}/")) {
+                return Some("Regex exclude".into());
+            }
+        }
+        None
+    }
 }
 
 fn is_hidden_path(abs_path: &Path, rel_path: &Path) -> bool {

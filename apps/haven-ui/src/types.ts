@@ -36,6 +36,7 @@ export type StorageTarget =
       password?: string | null;
       private_key_path?: string | null;
       remote_path: string;
+      host_key_fingerprint?: string | null;
     }
   | {
       kind: "s3";
@@ -139,6 +140,8 @@ export interface BackupJob {
   created_at: string;
   updated_at: string;
   last_run_at?: string | null;
+  last_success_at?: string | null;
+  last_scheduled_run_at?: string | null;
   last_status?: RunStatus | null;
 }
 
@@ -174,6 +177,7 @@ export interface SnapshotSummary {
 
 export interface Snapshot extends SnapshotSummary {
   cipher: CipherSuite;
+  partial_errors?: string[];
   files: FileEntry[];
 }
 
@@ -442,6 +446,7 @@ export interface DiskCloneReport {
   target_device: string;
   bytes_copied: number;
   zero_blocks_skipped: number;
+  zero_blocks_written?: number;
   verified: boolean;
   blake3_hash: string;
   duration_ms: number;
@@ -457,6 +462,7 @@ export interface RescueMediaReport {
   output_path: string;
   mode: string;
   files_created: string[];
+  cli_embedded?: boolean;
   winpe_adk_detected: boolean;
   iso_tool_detected?: string | null;
   notes: string;

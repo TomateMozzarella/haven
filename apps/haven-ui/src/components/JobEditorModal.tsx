@@ -390,6 +390,19 @@ function TargetFields({
               className={inputCls}
             />
           </div>
+          <div className="col-span-2">
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              SSH Host Key Fingerprint (SHA256:..., optional)
+            </label>
+            <input
+              value={target.host_key_fingerprint ?? ""}
+              onChange={(e) =>
+                onChange({ ...target, host_key_fingerprint: e.target.value || undefined })
+              }
+              placeholder="SHA256:... (pinned on Test Connection if empty)"
+              className={`${inputCls} font-mono text-xs`}
+            />
+          </div>
         </div>
       )}
 
@@ -1381,6 +1394,9 @@ export function JobEditorModal({
                     </div>
                   ))}
                 </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Safety floor: setting all five retention fields to 0 still keeps at least the newest snapshot during automatic pruning.
+                </p>
 
                 <div className="pt-2 border-t border-slate-200/80 dark:border-white/8 space-y-3">
                   <ToggleSquash
@@ -1667,7 +1683,7 @@ export function JobEditorModal({
                     checked={job.append_only ?? false}
                     onChange={(v) => setJob({ ...job, append_only: v })}
                     label="Immutable Append-Only Mode"
-                    description="Blocks snapshot deletion & pruning until explicitly unlocked."
+                    description="Enforces repository-wide delete/prune protection across all Haven jobs sharing this target; combine with S3 Object Lock for provider-side immutability."
                     reducedMotion={reducedMotion}
                   />
                 </div>

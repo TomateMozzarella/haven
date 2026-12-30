@@ -1266,8 +1266,8 @@ export function App() {
                                   setMounts((cur) => [...cur, info]);
                                   notify(
                                     lang === "de"
-                                      ? `Snapshot schreibgeschützt eingehängt: ${info.mount_point}`
-                                      : `Mounted snapshot read-only at ${info.mount_point}`,
+                                      ? `Snapshot als temporäre entschlüsselte schreibgeschützte Kopie eingehängt: ${info.mount_point} (wird beim Aushängen gelöscht)`
+                                      : `Mounted snapshot as temporary decrypted read-only copy at ${info.mount_point} (deleted on unmount)`,
                                     "ok"
                                   );
                                   void havenApi.openFolder(info.mount_point);

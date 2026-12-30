@@ -71,6 +71,9 @@ pub enum StorageTarget {
         #[serde(default)]
         private_key_path: Option<String>,
         remote_path: String,
+        /// Optional pinned SSH server host key fingerprint (`SHA256:...`).
+        #[serde(default)]
+        host_key_fingerprint: Option<String>,
     },
     S3 {
         endpoint: String,
@@ -391,6 +394,10 @@ pub struct BackupJob {
     #[serde(default)]
     pub last_run_at: Option<DateTime<Utc>>,
     #[serde(default)]
+    pub last_success_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_scheduled_run_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub last_status: Option<RunStatus>,
 }
 
@@ -428,6 +435,8 @@ impl BackupJob {
             created_at: now,
             updated_at: now,
             last_run_at: None,
+            last_success_at: None,
+            last_scheduled_run_at: None,
             last_status: None,
         }
     }
@@ -453,6 +462,12 @@ pub struct FileEntry {
     pub size: u64,
     pub modified_unix: i64,
     #[serde(default)]
+    pub modified_nsec: u32,
+    #[serde(default)]
+    pub inode: Option<u64>,
+    #[serde(default)]
+    pub ctime_unix: Option<i64>,
+    #[serde(default)]
     pub permissions: u32,
     /// Ordered BLAKE3 chunk hashes (hex) composing this file.
     #[serde(default)]
@@ -465,11 +480,19 @@ pub struct FileEntry {
     pub symlink_target: Option<String>,
 }
 
-/// Cached local file metadata used for millisecond `mtime + size` fast-skip checks.
+/// Cached local file metadata used for fast-skip checks with sub-second and inode safety.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedFileEntry {
     pub rel_path: String,
     pub modified_unix: i64,
+    #[serde(default)]
+    pub modified_nsec: u32,
+    #[serde(default)]
+    pub inode: Option<u64>,
+    #[serde(default)]
+    pub ctime_unix: Option<i64>,
+    #[serde(default)]
+    pub source_root: Option<String>,
     pub size: u64,
     pub file_hash: String,
     pub chunks: Vec<String>,
@@ -494,6 +517,8 @@ pub struct Snapshot {
     pub source_roots: HashMap<String, String>,
     #[serde(default)]
     pub replicated: bool,
+    #[serde(default)]
+    pub partial_errors: Vec<String>,
     pub total_files: u64,
     pub total_bytes: u64,
     pub stored_bytes: u64,
@@ -671,6 +696,12 @@ pub struct VerifyReport {
     pub chunks_checked: usize,
     pub chunks_missing: Vec<String>,
     pub chunks_corrupted: Vec<String>,
+    #[serde(default)]
+    pub corrupt_manifests: Vec<String>,
+    #[serde(default)]
+    pub file_errors: Vec<String>,
+    #[serde(default)]
+    pub empty_repository: bool,
     pub ok: bool,
     pub duration_ms: u64,
 }
@@ -682,6 +713,8 @@ pub struct PruneReport {
     pub snapshots_kept: usize,
     pub chunks_removed: usize,
     pub bytes_reclaimed: u64,
+    #[serde(default)]
+    pub deletion_errors: Vec<String>,
     pub duration_ms: u64,
 }
 
@@ -986,6 +1019,8 @@ pub struct DiskCloneReport {
     pub target_device: String,
     pub bytes_copied: u64,
     pub zero_blocks_skipped: u64,
+    #[serde(default)]
+    pub zero_blocks_written: u64,
     pub verified: bool,
     pub blake3_hash: String,
     pub duration_ms: u64,
@@ -1012,6 +1047,8 @@ pub struct RescueMediaReport {
     pub output_path: String,
     pub mode: String,
     pub files_created: Vec<String>,
+    #[serde(default)]
+    pub cli_embedded: bool,
     pub winpe_adk_detected: bool,
     pub iso_tool_detected: Option<String>,
     pub notes: String,

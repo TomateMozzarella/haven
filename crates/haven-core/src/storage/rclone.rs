@@ -162,7 +162,25 @@ impl StorageBackend for RcloneBackend {
         let out = cmd.output().await.map_err(|e| {
             HavenError::Storage(format!("Failed to launch rclone lsjson --stat: {e}"))
         })?;
-        Ok(out.status.success())
+        if out.status.success() {
+            return Ok(true);
+        }
+        let code = out.status.code();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        if matches!(code, Some(3) | Some(4))
+            || stderr.contains("object not found")
+            || stderr.contains("directory not found")
+            || stderr.contains("not found")
+            || stderr.contains("doesn't exist")
+        {
+            Ok(false)
+        } else {
+            Err(HavenError::Storage(format!(
+                "rclone lsjson --stat '{target}' failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
@@ -196,7 +214,8 @@ impl StorageBackend for RcloneBackend {
 
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
-            if stderr.contains("directory not found")
+            if matches!(out.status.code(), Some(3))
+                || stderr.contains("directory not found")
                 || stderr.contains("not found")
                 || stderr.contains("doesn't exist")
             {
@@ -208,7 +227,9 @@ impl StorageBackend for RcloneBackend {
             )));
         }
 
-        let entries: Vec<RcloneLsEntry> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        let entries: Vec<RcloneLsEntry> = serde_json::from_slice(&out.stdout).map_err(|e| {
+            HavenError::Storage(format!("Malformed rclone lsjson output for '{target}': {e}"))
+        })?;
         let mut keys = Vec::new();
         for e in entries {
             if e.is_dir {

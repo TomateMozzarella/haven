@@ -42,13 +42,102 @@ fn select_matching_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> {
     }
 }
 
+/// Validate that a release download URL uses HTTPS on an allowlisted GitHub host and yields a safe filename.
+pub fn validate_release_download_url(url: &str) -> Result<String> {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .ok_or_else(|| anyhow!("Refusing non-HTTPS update URL: {trimmed}"))?;
+    let (authority, path_and_query) = rest
+        .split_once('/')
+        .ok_or_else(|| anyhow!("Malformed update URL (missing path): {trimmed}"))?;
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    let path = path_and_query
+        .split(&['?', '#'][..])
+        .next()
+        .unwrap_or(path_and_query);
+
+    let host_ok = match host.as_str() {
+        "github.com" => {
+            let expected_prefix = format!("{}/releases/download/", GITHUB_REPO.to_ascii_lowercase());
+            path.to_ascii_lowercase().starts_with(&expected_prefix)
+        }
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => true,
+        _ => false,
+    };
+    if !host_ok {
+        return Err(anyhow!(
+            "Refusing update download from untrusted host '{host}'"
+        ));
+    }
+
+    let filename = path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("Update URL missing artifact filename"))?;
+    if filename.contains("..")
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains('\0')
+        || filename.contains(':')
+        || filename.chars().any(char::is_whitespace)
+    {
+        return Err(anyhow!("Unsafe update artifact filename '{filename}'"));
+    }
+    let allowed_ext = filename.ends_with(".exe")
+        || filename.ends_with(".zip")
+        || filename.ends_with(".tar.gz")
+        || filename.ends_with(".AppImage");
+    if !allowed_ext {
+        return Err(anyhow!(
+            "Unsupported update artifact extension for '{filename}'"
+        ));
+    }
+    Ok(filename.to_string())
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_allowlisted_sums_url(url: &str) -> bool {
+    let Some(rest) = url.trim().strip_prefix("https://") else {
+        return false;
+    };
+    let Some((authority, path_and_query)) = rest.split_once('/') else {
+        return false;
+    };
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase();
+    let path = path_and_query
+        .split(&['?', '#'][..])
+        .next()
+        .unwrap_or(path_and_query);
+    match host.as_str() {
+        "github.com" => {
+            let expected_prefix = format!("{}/releases/download/", GITHUB_REPO.to_ascii_lowercase());
+            path.to_ascii_lowercase().starts_with(&expected_prefix)
+        }
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => true,
+        _ => false,
+    }
+}
+
 fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<String> {
     for line in sums_text.lines() {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?;
         let raw_name = parts.next()?.trim_start_matches('*');
         let base_name = raw_name.rsplit('/').next().unwrap_or(raw_name);
-        if base_name == asset_name && hash.len() == 64 {
+        if base_name == asset_name && is_valid_sha256_hex(hash) {
             return Some(hash.to_ascii_lowercase());
         }
     }
@@ -93,9 +182,13 @@ pub async fn check_github_updates() -> Result<UpdateInfo> {
         matched,
         release.assets.iter().find(|a| a.name == "SHA256SUMS.txt"),
     ) {
-        if let Ok(sums_resp) = client.get(&sums_asset.browser_download_url).send().await {
-            if let Ok(text) = sums_resp.text().await {
-                sha256 = parse_sha256_for_asset(&text, &asset.name);
+        if is_allowlisted_sums_url(&sums_asset.browser_download_url) {
+            if let Ok(sums_resp) = client.get(&sums_asset.browser_download_url).send().await {
+                if let Ok(sums_resp) = sums_resp.error_for_status() {
+                    if let Ok(text) = sums_resp.text().await {
+                        sha256 = parse_sha256_for_asset(&text, &asset.name);
+                    }
+                }
             }
         }
     }
@@ -137,11 +230,14 @@ pub async fn install_update(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("No downloadable release artifact found for this platform"))?;
 
-    let filename = url
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("haven-update.bin");
+    let filename = validate_release_download_url(url)?;
+    let expected_sha = info
+        .sha256
+        .as_deref()
+        .filter(|s| is_valid_sha256_hex(s))
+        .ok_or_else(|| {
+            anyhow!("Refusing unverified update: missing or invalid SHA-256 checksum")
+        })?;
 
     let client = reqwest::Client::builder()
         .user_agent(format!("Haven-Daemon/{APP_VERSION}"))
@@ -174,12 +270,10 @@ pub async fn install_update(
     emit("verifying", downloaded, total_bytes.or(Some(downloaded)), 94);
 
     let actual_sha = hex::encode(hasher.finalize());
-    if let Some(ref expected) = info.sha256 {
-        if !expected.eq_ignore_ascii_case(&actual_sha) {
-            return Err(anyhow!(
-                "SHA-256 verification failed! Expected {expected}, got {actual_sha}"
-            ));
-        }
+    if !expected_sha.eq_ignore_ascii_case(&actual_sha) {
+        return Err(anyhow!(
+            "SHA-256 verification failed! Expected {expected_sha}, got {actual_sha}"
+        ));
     }
 
     emit("installing", downloaded, total_bytes.or(Some(downloaded)), 98);
@@ -283,5 +377,40 @@ pub async fn install_update(
             &actual_sha[..12],
             staged_path.display()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_release_urls_and_rejects_untrusted_or_traversal_paths() {
+        assert!(validate_release_download_url(
+            "https://github.com/TomateMozzarella/haven/releases/download/v0.7.0/Haven-Setup-0.7.0.exe"
+        )
+        .is_ok());
+        assert!(validate_release_download_url(
+            "https://objects.githubusercontent.com/some/path/haven-linux-x86_64.tar.gz?token=abc"
+        )
+        .is_ok());
+        assert!(validate_release_download_url(
+            "http://github.com/TomateMozzarella/haven/releases/download/v0.7.0/Haven-Setup-0.7.0.exe"
+        )
+        .is_err());
+        assert!(validate_release_download_url("https://evil.example.com/Haven-Setup-0.7.0.exe")
+            .is_err());
+        assert!(validate_release_download_url(
+            "https://github.com/attacker/repo/releases/download/v1.0/Haven-Setup.exe"
+        )
+        .is_err());
+        assert!(validate_release_download_url(
+            "https://objects.githubusercontent.com/a/..%2fbad.exe"
+        )
+        .is_err());
+        assert!(validate_release_download_url(
+            "https://objects.githubusercontent.com/a/script.ps1"
+        )
+        .is_err());
     }
 }

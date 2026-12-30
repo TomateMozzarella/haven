@@ -2,15 +2,15 @@ use chrono::Utc;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use uuid::Uuid;
 
 use crate::error::{HavenError, Result};
 use crate::model::MountedSnapshotInfo;
 
 /// Cross-platform read-only snapshot mount manager.
-/// - On Windows: maps a clean read-only virtual drive letter (e.g. `H:\`) via `subst` (zero third-party kernel drivers required) backed by an isolated read-only staging tree.
-/// - On Linux/Unix: mounts a read-only directory under `<temp>/haven-mounts/<snap_short>` with read-only permissions.
-///
-/// All mounts are cleanly unmounted and wiped on `unmount()` or daemon shutdown.
+/// Uses isolated private per-mount staging directories (`<data_dir>/mounts/mount-<uuid>`) so
+/// double-mounting never collides, validates free disk space beforehand, enforces read-only
+/// permissions strictly, and guarantees cleanup on unmount or daemon shutdown (H22).
 pub struct SnapshotMountManager {
     active: Mutex<HashMap<String, ActiveMount>>,
 }
@@ -44,18 +44,46 @@ impl SnapshotMountManager {
             .collect()
     }
 
-    /// Allocate a clean staging directory for restoring a snapshot read-only.
-    pub fn prepare_staging_dir(&self, snapshot_id: &str) -> Result<PathBuf> {
-        let short = &snapshot_id[..snapshot_id.len().min(10)];
-        let dir = std::env::temp_dir()
-            .join("haven-mounts")
-            .join(format!("snap-{short}"));
-        if dir.exists() {
-            let _ = make_tree_writable(&dir);
-            let _ = std::fs::remove_dir_all(&dir);
+    /// Allocate a unique, private staging directory under Haven's data directory.
+    /// Note: Mounting writes a temporary decrypted read-only copy until unmounted.
+    pub fn prepare_staging_dir(&self, _snapshot_id: &str) -> Result<PathBuf> {
+        let base = crate::default_data_dir().join("mounts");
+        std::fs::create_dir_all(&base)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700));
         }
-        std::fs::create_dir_all(&dir)?;
+        let dir = base.join(format!("mount-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
         Ok(dir)
+    }
+
+    /// Clean up an unregistered staging directory if restore or registration fails.
+    pub fn discard_staging_dir(&self, staging_dir: &Path) {
+        if staging_dir.exists() {
+            let _ = make_tree_writable(staging_dir);
+            let _ = std::fs::remove_dir_all(staging_dir);
+        }
+    }
+
+    /// Check that the filesystem backing `dir` has at least `required_bytes + 64 MiB` free.
+    pub fn check_available_space(dir: &Path, required_bytes: u64) -> Result<()> {
+        let needed = required_bytes.saturating_add(64 * 1024 * 1024);
+        if let Some(avail) = available_space_bytes(dir) {
+            if avail < needed {
+                return Err(HavenError::Storage(format!(
+                    "Insufficient disk space to mount snapshot (need {} bytes including headroom, {} bytes available)",
+                    needed, avail
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Finalize a populated staging directory as a read-only mounted snapshot.
@@ -67,7 +95,12 @@ impl SnapshotMountManager {
         staging_dir: PathBuf,
         preferred_mount: Option<&str>,
     ) -> Result<MountedSnapshotInfo> {
-        let _ = make_tree_readonly(&staging_dir);
+        if let Err(e) = make_tree_readonly(&staging_dir) {
+            self.discard_staging_dir(&staging_dir);
+            return Err(HavenError::Storage(format!(
+                "Failed to enforce read-only permissions on mount staging dir: {e}"
+            )));
+        }
 
         #[cfg(target_os = "windows")]
         let (mount_point, drive_letter, backend_kind) = {
@@ -80,19 +113,19 @@ impl SnapshotMountManager {
                     .creation_flags(0x0800_0000)
                     .status();
                 if status.map(|s| s.success()).unwrap_or(false) {
-                    (format!("{drv}\\"), Some(drv.clone()), "Windows Virtual Drive".to_string())
+                    (format!("{drv}\\"), Some(drv.clone()), "Windows Virtual Drive (Temp Decrypted Copy)".to_string())
                 } else {
                     (
                         staging_dir.to_string_lossy().to_string(),
                         None,
-                        "Read-Only Virtual Folder".to_string(),
+                        "Read-Only Virtual Folder (Temp Decrypted Copy)".to_string(),
                     )
                 }
             } else {
                 (
                     staging_dir.to_string_lossy().to_string(),
                     None,
-                    "Read-Only Virtual Folder".to_string(),
+                    "Read-Only Virtual Folder (Temp Decrypted Copy)".to_string(),
                 )
             }
         };
@@ -102,12 +135,12 @@ impl SnapshotMountManager {
             let _ = preferred_mount;
             (
                 staging_dir.to_string_lossy().to_string(),
-                "Read-Only Virtual Folder".to_string(),
+                "Read-Only Virtual Folder (Temp Decrypted Copy)".to_string(),
             )
         };
 
         let info = MountedSnapshotInfo {
-            snapshot_id: snapshot_id.clone(),
+            snapshot_id,
             job_id,
             job_name,
             mount_point: mount_point.clone(),
@@ -164,6 +197,46 @@ fn cleanup_mount(entry: ActiveMount) {
     let _ = std::fs::remove_dir_all(&entry.staging_dir);
 }
 
+#[cfg(unix)]
+fn available_space_bytes(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let cpath = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) };
+    if rc == 0 {
+        Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn available_space_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut free_avail: u64 = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_avail,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        Some(free_avail)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn available_space_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
 #[cfg(target_os = "windows")]
 fn pick_free_windows_drive(preferred: Option<&str>) -> Option<String> {
     if let Some(pref) = preferred {
@@ -185,26 +258,26 @@ fn pick_free_windows_drive(preferred: Option<&str>) -> Option<String> {
 }
 
 fn make_tree_readonly(root: &Path) -> std::io::Result<()> {
-    for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
+    for entry_res in walkdir::WalkDir::new(root) {
+        let entry = entry_res.map_err(std::io::Error::other)?;
         if entry.file_type().is_file() {
-            if let Ok(meta) = entry.metadata() {
-                let mut perms = meta.permissions();
-                perms.set_readonly(true);
-                let _ = std::fs::set_permissions(entry.path(), perms);
-            }
+            let meta = entry.metadata()?;
+            let mut perms = meta.permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(entry.path(), perms)?;
         }
     }
     Ok(())
 }
 
 fn make_tree_writable(root: &Path) -> std::io::Result<()> {
-    for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
-        if let Ok(meta) = entry.metadata() {
-            let mut perms = meta.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(entry.path(), perms);
-        }
+    for entry_res in walkdir::WalkDir::new(root) {
+        let entry = entry_res.map_err(std::io::Error::other)?;
+        let meta = entry.metadata()?;
+        let mut perms = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(entry.path(), perms)?;
     }
     Ok(())
 }

@@ -37,8 +37,27 @@ impl StorageBackend for LocalBackend {
             fs::create_dir_all(parent).await?;
         }
         let tmp = target.with_extension(format!("tmp-{}", Uuid::new_v4().simple()));
-        fs::write(&tmp, data).await?;
-        fs::rename(&tmp, &target).await?;
+        let write_res: Result<()> = async {
+            use tokio::io::AsyncWriteExt;
+            let mut file = fs::File::create(&tmp).await?;
+            file.write_all(&data).await?;
+            file.sync_all().await?;
+            Ok(())
+        }
+        .await;
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp).await;
+            return Err(e);
+        }
+        let tmp_clone = tmp.clone();
+        let target_clone = target.clone();
+        let rename_res = tokio::task::spawn_blocking(move || atomic_replace(&tmp_clone, &target_clone))
+            .await
+            .map_err(|e| HavenError::Storage(format!("Atomic replace join error: {e}")))?;
+        if let Err(e) = rename_res {
+            let _ = fs::remove_file(&tmp).await;
+            return Err(e);
+        }
         Ok(())
     }
 
@@ -51,36 +70,47 @@ impl StorageBackend for LocalBackend {
 
     async fn exists(&self, key: &str) -> Result<bool> {
         let target = self.resolve(key)?;
-        Ok(fs::try_exists(&target).await.unwrap_or(false))
+        fs::try_exists(&target)
+            .await
+            .map_err(|e| HavenError::Storage(format!("Stat '{key}' failed: {e}")))
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
         let target = self.resolve(key)?;
-        if fs::try_exists(&target).await.unwrap_or(false) {
-            fs::remove_file(&target).await?;
+        match fs::remove_file(&target).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(HavenError::Storage(format!("Delete '{key}' failed: {e}"))),
         }
-        Ok(())
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<String>> {
         let base = self.resolve(prefix)?;
-        if !fs::try_exists(&base).await.unwrap_or(false) {
+        let exists = fs::try_exists(&base)
+            .await
+            .map_err(|e| HavenError::Storage(format!("Stat prefix '{prefix}' failed: {e}")))?;
+        if !exists {
             return Ok(Vec::new());
         }
         let root = self.root.clone();
-        let out = tokio::task::spawn_blocking(move || {
+        let prefix_owned = prefix.to_string();
+        let out = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
             let mut results = Vec::new();
-            for entry in walkdir::WalkDir::new(&base).into_iter().flatten() {
+            for entry_res in walkdir::WalkDir::new(&base) {
+                let entry = entry_res.map_err(|e| {
+                    HavenError::Storage(format!("List prefix '{prefix_owned}' walk error: {e}"))
+                })?;
                 if entry.file_type().is_file() {
-                    if let Ok(rel) = entry.path().strip_prefix(&root) {
-                        results.push(rel.to_string_lossy().replace('\\', "/"));
-                    }
+                    let rel = entry.path().strip_prefix(&root).map_err(|e| {
+                        HavenError::Storage(format!("List prefix strip error: {e}"))
+                    })?;
+                    results.push(rel.to_string_lossy().replace('\\', "/"));
                 }
             }
-            results
+            Ok(results)
         })
         .await
-        .map_err(|e| HavenError::Storage(e.to_string()))?;
+        .map_err(|e| HavenError::Storage(e.to_string()))??;
         Ok(out)
     }
 
@@ -90,5 +120,33 @@ impl StorageBackend for LocalBackend {
         fs::write(&probe, b"ok").await?;
         let _ = fs::remove_file(&probe).await;
         Ok(format!("Local storage ready at {}", self.root.display()))
+    }
+}
+
+pub(crate) fn atomic_replace(tmp: &Path, target: &Path) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let src_w: Vec<u16> = tmp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let dst_w: Vec<u16> = target.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            return Err(HavenError::Io(std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::fs::rename(tmp, target)?;
+        Ok(())
     }
 }

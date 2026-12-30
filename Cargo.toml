@@ -12,7 +12,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 authors = ["TomateMozzarella"]
 license = "GPL-3.0-or-later"
@@ -59,6 +59,7 @@ sysinfo = "0.33"
 russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption"] }
 russh-sftp = "4.0"
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1", "tokio1-rustls-tls"] }
+quick-xml = "0.37"
 
 haven-core = { path = "crates/haven-core" }
 haven-ipc = { path = "crates/haven-ipc" }

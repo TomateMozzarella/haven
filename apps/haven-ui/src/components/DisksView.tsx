@@ -22,7 +22,7 @@ import { pickDirectory } from "../lib/picker";
 import type { Lang } from "../lib/i18n";
 import { HoldToConfirm, TabPillGlide, ToggleSquash } from "./interactions";
 
-type DisksSubTab = "imaging" | "cloning" | "rescue";
+type DisksSubTab = "imaging" | "restore" | "cloning" | "rescue";
 
 export function DisksView({
   lang,
@@ -46,6 +46,15 @@ export function DisksView({
   const [imgUseVss, setImgUseVss] = useState(true);
   const [imgBusy, setImgBusy] = useState(false);
   const [imgReport, setImgReport] = useState<DiskImageReport | null>(null);
+
+  // Restore Image state (H39)
+  const [rstRepoDir, setRstRepoDir] = useState("");
+  const [rstImageId, setRstImageId] = useState("");
+  const [rstTarget, setRstTarget] = useState("");
+  const [rstPassphrase, setRstPassphrase] = useState("");
+  const [rstConfirmSerial, setRstConfirmSerial] = useState("");
+  const [rstBusy, setRstBusy] = useState(false);
+  const [rstReport, setRstReport] = useState<DiskCloneReport | null>(null);
 
   // Disk Cloning state
   const [cloneSource, setCloneSource] = useState("");
@@ -95,6 +104,25 @@ export function DisksView({
     [inventory, cloneTarget]
   );
 
+  const selectedRestoreTargetDisk = useMemo(
+    () =>
+      inventory?.disks.find(
+        (d) =>
+          d.id.toLowerCase() === rstTarget.trim().toLowerCase() ||
+          d.partitions.some((p) => p.id.toLowerCase() === rstTarget.trim().toLowerCase())
+      ) ?? null,
+    [inventory, rstTarget]
+  );
+
+  const canRestoreImage =
+    rstRepoDir.trim().length > 0 &&
+    rstImageId.trim().length > 0 &&
+    rstTarget.trim().length > 0 &&
+    !selectedRestoreTargetDisk?.is_system_disk &&
+    (!selectedRestoreTargetDisk ||
+      rstConfirmSerial.trim().toLowerCase() === selectedRestoreTargetDisk.serial.trim().toLowerCase() ||
+      rstConfirmSerial.trim().toLowerCase() === selectedRestoreTargetDisk.id.trim().toLowerCase());
+
   const canClone =
     cloneSource.trim().length > 0 &&
     cloneTarget.trim().length > 0 &&
@@ -103,6 +131,32 @@ export function DisksView({
     (!selectedCloneTargetDisk ||
       cloneConfirmSerial.trim().toLowerCase() === selectedCloneTargetDisk.serial.trim().toLowerCase() ||
       cloneConfirmSerial.trim().toLowerCase() === selectedCloneTargetDisk.id.trim().toLowerCase());
+
+  const handleRestoreImage = async () => {
+    if (!canRestoreImage) return;
+    setRstBusy(true);
+    setRstReport(null);
+    try {
+      const rep = await havenApi.restoreDiskImage({
+        repository_dir: rstRepoDir.trim(),
+        image_id: rstImageId.trim(),
+        target_device: rstTarget.trim(),
+        passphrase: rstPassphrase,
+        confirm_target_serial: rstConfirmSerial.trim(),
+      });
+      setRstReport(rep);
+      onToast(
+        "success",
+        isDe
+          ? `Image erfolgreich wiederhergestellt (${formatBytes(rep.bytes_copied)}, BLAKE3 geprüft).`
+          : `Image restored (${formatBytes(rep.bytes_copied)}, BLAKE3 read-back verified).`
+      );
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setRstBusy(false);
+    }
+  };
 
   const handleCreateImage = async () => {
     if (!imgSource.trim() || !imgDest.trim()) {
@@ -183,10 +237,10 @@ export function DisksView({
       });
       setRescueReport(rep);
       onToast(
-        "success",
+        rep.cli_embedded === false ? "info" : "success",
         isDe
-          ? `Rescue-Medium erfolgreich erstellt: ${rep.output_path}`
-          : `Rescue media created: ${rep.output_path}`
+          ? `Rettungs-Paket erstellt: ${rep.output_path}`
+          : `Rescue package created: ${rep.output_path}`
       );
     } catch (e) {
       onToast("error", String(e));
@@ -214,6 +268,7 @@ export function DisksView({
             reducedMotion={reducedMotion}
             items={[
               { id: "imaging", label: isDe ? "Image-Backup" : "Disk Imaging" },
+              { id: "restore", label: isDe ? "Image wiederherstellen" : "Restore Image" },
               { id: "cloning", label: isDe ? "Klonen" : "Disk Cloning" },
               { id: "rescue", label: isDe ? "Rettungs-USB" : "Rescue Media" },
             ]}
@@ -520,7 +575,156 @@ export function DisksView({
         </div>
       )}
 
-      {/* SUB-TAB 2: SAFE DISK CLONING */}
+      {/* SUB-TAB 2: RESTORE BARE-METAL IMAGE (H39) */}
+      {subTab === "restore" && (
+        <div className="glass-card rounded-2xl p-6 max-w-3xl space-y-5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
+              <Disc className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                {isDe ? "Bare-Metal-Image wiederherstellen" : "Restore Bare-Metal Image"}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {isDe
+                  ? "Prüft alle Extents & Hashes vor dem ersten Schreibzugriff und führt danach eine BLAKE3-Rückleseprüfung durch."
+                  : "Pre-verifies all extents & hashes before modifying the target, then runs a full BLAKE3 read-back check."}
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                {isDe ? "Image-Repository-Ordner" : "Image Repository Folder"}
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={rstRepoDir}
+                  onChange={(e) => setRstRepoDir(e.target.value)}
+                  placeholder={isDe ? "z. B. D:\\Haven-Images" : "e.g. D:\\Haven-Images"}
+                  className={inputCls}
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const p = await pickDirectory(isDe ? "Repository-Ordner wählen" : "Choose repository folder");
+                    if (p) setRstRepoDir(p);
+                  }}
+                  className="glass-surface inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-medium hover:border-sky-500/40 transition cursor-pointer"
+                >
+                  <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                  {isDe ? "Durchsuchen" : "Browse"}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  {isDe ? "Image-ID (aus images/*.manifest.json)" : "Image ID (from images/*.manifest.json)"}
+                </label>
+                <input
+                  value={rstImageId}
+                  onChange={(e) => setRstImageId(e.target.value)}
+                  placeholder="img-a1b2c3d4e5f6"
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  {isDe ? "Passphrase (leer wenn unverschlüsselt)" : "Passphrase (empty if unencrypted)"}
+                </label>
+                <input
+                  type="password"
+                  value={rstPassphrase}
+                  onChange={(e) => setRstPassphrase(e.target.value)}
+                  placeholder="AES-256-GCM + Argon2id"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                {isDe ? "Ziel-Datei oder physisches Laufwerk" : "Target File or Physical Disk"}
+              </label>
+              <input
+                value={rstTarget}
+                onChange={(e) => {
+                  setRstTarget(e.target.value);
+                  setRstConfirmSerial("");
+                }}
+                placeholder={isDe ? "z. B. D:\\restored.img oder \\\\.\\PhysicalDrive1" : "e.g. /tmp/restored.img or /dev/sdb"}
+                className={inputCls}
+              />
+            </div>
+
+            {selectedRestoreTargetDisk && (
+              <div className="rounded-xl border border-rose-200/80 bg-rose-50/75 p-4 space-y-2.5 dark:border-rose-500/30 dark:bg-rose-950/30">
+                <p className="text-xs font-medium text-rose-900 dark:text-rose-200">
+                  {selectedRestoreTargetDisk.is_system_disk
+                    ? isDe
+                      ? `Systemlaufwerk ${selectedRestoreTargetDisk.id} ist als Wiederherstellungsziel gesperrt.`
+                      : `System disk ${selectedRestoreTargetDisk.id} is locked from being a restore target.`
+                    : isDe
+                      ? `Sicherheitsbestätigung: Gib die Seriennummer "${selectedRestoreTargetDisk.serial}" ein, um ${selectedRestoreTargetDisk.model} zu überschreiben.`
+                      : `Safety lock: Enter serial "${selectedRestoreTargetDisk.serial}" to unlock overwriting ${selectedRestoreTargetDisk.model}.`}
+                </p>
+                {!selectedRestoreTargetDisk.is_system_disk && (
+                  <input
+                    value={rstConfirmSerial}
+                    onChange={(e) => setRstConfirmSerial(e.target.value)}
+                    placeholder={selectedRestoreTargetDisk.serial}
+                    className={inputCls}
+                  />
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end">
+              {!canRestoreImage || rstBusy ? (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-rose-600/50 px-4 text-sm font-semibold text-white opacity-50 cursor-not-allowed"
+                >
+                  {rstBusy
+                    ? isDe
+                      ? "Wiederherstellung läuft…"
+                      : "Restoring…"
+                    : isDe
+                      ? "Gedrückt halten zum Wiederherstellen"
+                      : "Hold to Restore Image"}
+                </button>
+              ) : (
+                <HoldToConfirm
+                  label={isDe ? "Gedrückt halten zum Wiederherstellen" : "Hold to Restore Image"}
+                  holdingLabel={isDe ? "Weiter halten…" : "Keep holding…"}
+                  reducedMotion={reducedMotion}
+                  onConfirm={() => void handleRestoreImage()}
+                />
+              )}
+            </div>
+
+            {rstReport && (
+              <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/75 p-3.5 text-xs text-emerald-900 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-200 space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  {isDe ? "Wiederherstellung abgeschlossen" : "Restore completed"} ({formatBytes(rstReport.bytes_copied)} ·{" "}
+                  {formatDuration(rstReport.duration_ms)})
+                </div>
+                <div className="font-mono text-[11px] opacity-80 truncate">
+                  BLAKE3 ({rstReport.verified ? "VERIFIED" : "UNVERIFIED"}): {rstReport.blake3_hash}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 3: SAFE DISK CLONING */}
       {subTab === "cloning" && (
         <div className="glass-card rounded-2xl p-6 max-w-3xl space-y-5">
           <div className="flex items-center gap-3">
@@ -649,7 +853,7 @@ export function DisksView({
         </div>
       )}
 
-      {/* SUB-TAB 3: BOOTABLE RESCUE MEDIA BUILDER */}
+      {/* SUB-TAB 4: OFFLINE RESCUE MEDIA BUILDER */}
       {subTab === "rescue" && (
         <div className="glass-card rounded-2xl p-6 max-w-3xl space-y-5">
           <div className="flex items-center gap-3">
@@ -658,12 +862,12 @@ export function DisksView({
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                {isDe ? "Boot-Rettungs-USB & Offline-ISO Builder" : "Bootable Rescue USB & Offline ISO Builder"}
+                {isDe ? "Offline-Rettungs-Paket & WinPE-Builder" : "Offline Rescue Package & WinPE Builder"}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isDe
-                  ? "Erstellt ein autarkes Rettungs-Kit mit haven-CLI, WinPE-ADK-Skript & Linux-Live-Wiederherstellung."
-                  : "Creates a self-contained offline recovery kit with haven CLI, WinPE ADK builder & Linux Live recovery scripts."}
+                  ? "Erstellt ein Dateipaket mit haven-CLI, WinPE-ADK-Skript & Linux-Skripten. Nur WinPE (Windows ADK) baut ein bootfähiges ISO."
+                  : "Creates a recovery file package with haven CLI, WinPE ADK builder & Linux scripts. Only WinPE (Windows ADK) builds a bootable ISO."}
               </p>
             </div>
           </div>
@@ -682,9 +886,9 @@ export function DisksView({
                 onChange={(id) => setRescueMode(id as "usb_kit" | "winpe_script" | "linux_iso")}
                 reducedMotion={reducedMotion}
                 items={[
-                  { id: "usb_kit", label: isDe ? "USB-Rettungs-Kit" : "USB Rescue Kit" },
+                  { id: "usb_kit", label: isDe ? "Offline-Dateipaket" : "Offline File Kit" },
                   { id: "winpe_script", label: "WinPE (Windows ADK)" },
-                  { id: "linux_iso", label: "Linux Rescue ISO" },
+                  { id: "linux_iso", label: isDe ? "Linux-Daten-ISO (nicht bootfähig)" : "Linux Data ISO (Non-Bootable)" },
                 ]}
               />
             </div>
@@ -736,17 +940,27 @@ export function DisksView({
               <Usb className="h-4 w-4" />
               {rescueBusy
                 ? isDe
-                  ? "Erstelle Rettungs-Kit…"
-                  : "Building Rescue Media…"
+                  ? "Erstelle Rettungs-Paket…"
+                  : "Building Rescue Package…"
                 : isDe
-                  ? "Rettungs-Medium erstellen"
-                  : "Build Rescue Media"}
+                  ? "Rettungs-Paket erstellen"
+                  : "Build Rescue Package"}
             </button>
 
             {rescueReport && (
-              <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/75 p-4 text-xs text-emerald-900 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-200 space-y-2">
+              <div
+                className={`rounded-xl border p-4 text-xs space-y-2 ${
+                  rescueReport.cli_embedded === false
+                    ? "border-amber-200/80 bg-amber-50/75 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200"
+                    : "border-emerald-200/80 bg-emerald-50/75 text-emerald-900 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-200"
+                }`}
+              >
                 <div className="flex items-center gap-1.5 font-semibold">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  {rescueReport.cli_embedded === false ? (
+                    <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  )}
                   {rescueReport.output_path}
                 </div>
                 <p>{rescueReport.notes}</p>

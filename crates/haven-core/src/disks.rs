@@ -20,6 +20,7 @@ use crate::model::{
 };
 #[cfg(target_os = "linux")]
 use crate::model::PartitionInfo;
+use crate::storage::local::atomic_replace;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -30,6 +31,15 @@ use std::time::Instant;
 use uuid::Uuid;
 
 const BLOCK_SIZE: usize = 4 * 1024 * 1024; // 4 MiB aligned streaming blocks
+const IMAGE_CHUNKS_DIR: &str = "image_chunks";
+const IMAGE_REPO_HEADER: &str = "image_repo.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ImageRepoHeader {
+    format_version: u32,
+    encrypted: bool,
+    key_header: Option<RepoKeyHeader>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -162,6 +172,15 @@ $disks | ConvertTo-Json -Depth 6 -Compress
         .output()
         .map_err(|e| HavenError::Storage(format!("Failed to query Windows disks: {e}")))?;
 
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(HavenError::Storage(format!(
+            "Windows disk enumeration failed ({}): {}",
+            output.status,
+            stderr.trim()
+        )));
+    }
+
     let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if raw.is_empty() || raw == "null" {
         return Ok(Vec::new());
@@ -177,20 +196,23 @@ $disks | ConvertTo-Json -Depth 6 -Compress
 
 #[cfg(target_os = "linux")]
 fn list_disks_linux() -> Result<Vec<DiskInfo>> {
-    let output = Command::new("lsblk")
+    let out = Command::new("lsblk")
         .args([
             "-J",
             "-b",
             "-o",
             "NAME,PATH,TYPE,MODEL,SERIAL,SIZE,TRAN,PTTYPE,RM,MOUNTPOINT,FSTYPE,LABEL,PARTN,START,FSUSED",
         ])
-        .output();
+        .output()
+        .map_err(|e| HavenError::Storage(format!("Failed to execute lsblk: {e}")))?;
 
-    let Ok(out) = output else {
-        return Ok(Vec::new());
-    };
     if !out.status.success() {
-        return Ok(Vec::new());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(HavenError::Storage(format!(
+            "lsblk failed ({}): {}",
+            out.status,
+            stderr.trim()
+        )));
     }
 
     #[derive(Deserialize)]
@@ -218,10 +240,8 @@ fn list_disks_linux() -> Result<Vec<DiskInfo>> {
         children: Vec<LsblkDev>,
     }
 
-    let parsed: LsblkRoot = match serde_json::from_slice(&out.stdout) {
-        Ok(p) => p,
-        Err(_) => return Ok(Vec::new()),
-    };
+    let parsed: LsblkRoot = serde_json::from_slice(&out.stdout)
+        .map_err(|e| HavenError::Storage(format!("Failed to parse lsblk JSON output: {e}")))?;
 
     let mut disks = Vec::new();
     for dev in parsed.blockdevices {
@@ -284,22 +304,175 @@ fn is_all_zero(buf: &[u8]) -> bool {
         && suffix.iter().all(|&b| b == 0)
 }
 
-/// Create a sparse-aware, deduplicated, optionally encrypted bare-metal disk/partition image.
-pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
-    let started = Instant::now();
-    let dest = PathBuf::from(&req.destination_dir);
-    let chunks_dir = dest.join("chunks");
-    let images_dir = dest.join("images");
-    fs::create_dir_all(&chunks_dir)?;
-    fs::create_dir_all(&images_dir)?;
+fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let fname = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    let tmp = target.with_file_name(format!(".{fname}.{}.haven-tmp", Uuid::new_v4().simple()));
+    let write_res: Result<()> = (|| {
+        let mut f = File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = atomic_replace(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
 
-    let encrypted = !req.passphrase.trim().is_empty();
-    let (master_key, key_header): (Option<MasterKey>, Option<RepoKeyHeader>) = if encrypted {
-        let (hdr, key) = MasterKey::create_repo_header(&req.passphrase, CipherSuite::Aes256Gcm)?;
-        (Some(key), Some(hdr))
+fn dir_has_entries(dir: &Path) -> Result<bool> {
+    if !dir.exists() {
+        return Ok(false);
+    }
+    let mut rd = fs::read_dir(dir)?;
+    Ok(rd.next().transpose()?.is_some())
+}
+
+fn validate_safe_id(value: &str, label: &str) -> Result<()> {
+    if value.is_empty()
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains("..")
+        || value.contains('\0')
+    {
+        return Err(HavenError::InvalidConfig(format!("Invalid {label}: '{value}'")));
+    }
+    Ok(())
+}
+
+fn validate_chunk_hash(hash: &str) -> Result<()> {
+    if hash.len() < 4 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(HavenError::IntegrityFailed(format!(
+            "Invalid image chunk hash: '{hash}'"
+        )));
+    }
+    Ok(())
+}
+
+fn open_or_init_image_repo(
+    dest: &Path,
+    encrypted: bool,
+    passphrase: &str,
+) -> Result<(Option<MasterKey>, Option<RepoKeyHeader>)> {
+    let header_path = dest.join(IMAGE_REPO_HEADER);
+    let image_chunks_dir = dest.join(IMAGE_CHUNKS_DIR);
+    let images_dir = dest.join("images");
+
+    if header_path.exists() {
+        let raw = fs::read(&header_path).map_err(|e| {
+            HavenError::Storage(format!("Failed to read image repository header: {e}"))
+        })?;
+        let hdr: ImageRepoHeader = serde_json::from_slice(&raw).map_err(|e| {
+            HavenError::IntegrityFailed(format!("Corrupt image repository header: {e}"))
+        })?;
+        if hdr.format_version != 1 {
+            return Err(HavenError::InvalidConfig(format!(
+                "Unsupported image repository format_version {}",
+                hdr.format_version
+            )));
+        }
+        if hdr.encrypted != encrypted {
+            return Err(HavenError::InvalidConfig(format!(
+                "Image repository encryption mode mismatch (repo encrypted={}, requested={encrypted})",
+                hdr.encrypted
+            )));
+        }
+        if hdr.encrypted {
+            let kh = hdr.key_header.clone().ok_or_else(|| {
+                HavenError::Crypto("Image repository header missing key_header".into())
+            })?;
+            let key = MasterKey::unlock_repo_header(passphrase, &kh)?;
+            return Ok((Some(key), Some(kh)));
+        }
+        return Ok((None, None));
+    }
+
+    // Refuse creating a fresh header over orphaned existing image data (H03, H09).
+    if dir_has_entries(&image_chunks_dir)? || dir_has_entries(&images_dir)? {
+        return Err(HavenError::IntegrityFailed(
+            "Image repository contains existing images/chunks without image_repo.json — refusing to initialize a new encryption context"
+                .into(),
+        ));
+    }
+
+    let (master_key, key_header) = if encrypted {
+        let (kh, key) = MasterKey::create_repo_header(passphrase, CipherSuite::Aes256Gcm)?;
+        (Some(key), Some(kh))
     } else {
         (None, None)
     };
+
+    let hdr = ImageRepoHeader {
+        format_version: 1,
+        encrypted,
+        key_header: key_header.clone(),
+    };
+    let encoded = serde_json::to_vec_pretty(&hdr)?;
+    fs::create_dir_all(dest)?;
+    let mut f = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&header_path)
+        .map_err(|e| {
+            HavenError::Storage(format!(
+                "Failed to exclusively initialize image_repo.json: {e}"
+            ))
+        })?;
+    if let Err(e) = f.write_all(&encoded).and_then(|_| f.sync_all()) {
+        let _ = fs::remove_file(&header_path);
+        return Err(HavenError::Io(e));
+    }
+    Ok((master_key, key_header))
+}
+
+/// Returns `true` when `path` refers to an OS raw disk/partition/device path rather than a regular file.
+pub fn is_device_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("/dev/") || lower.starts_with(r"\\.\") || lower.starts_with(r"\\?\") {
+        return true;
+    }
+    // Bare Windows drive root like `C:` or `C:\`
+    let b = lower.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b == [b[0], b':', b'\\'] || b == [b[0], b':', b'/']) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(meta) = fs::metadata(trimmed) {
+            let ft = meta.file_type();
+            if ft.is_block_device() || ft.is_char_device() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Create a sparse-aware, deduplicated, optionally encrypted bare-metal disk/partition image
+/// in an isolated `image_chunks/` namespace with a shared `image_repo.json` key header (H03, H04).
+pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
+    let started = Instant::now();
+    let dest = PathBuf::from(&req.destination_dir);
+    let chunks_dir = dest.join(IMAGE_CHUNKS_DIR);
+    let images_dir = dest.join("images");
+
+    let encrypted = !req.passphrase.trim().is_empty();
+    let (master_key, key_header) = open_or_init_image_repo(&dest, encrypted, &req.passphrase)?;
+
+    fs::create_dir_all(&chunks_dir)?;
+    fs::create_dir_all(&images_dir)?;
 
     // On Windows, if `use_vss` is enabled and source looks like a drive letter (e.g. `\\.\C:` or `C:`),
     // capture a live VSS shadow copy so mounted OS volumes can be imaged cleanly.
@@ -395,7 +568,7 @@ pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
             } else {
                 compressed
             };
-            fs::write(&chunk_path, &payload)?;
+            write_file_atomic(&chunk_path, &payload)?;
             stored_bytes += payload.len() as u64;
             chunks_written += 1;
         }
@@ -426,7 +599,7 @@ pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
     };
 
     let manifest_path = images_dir.join(format!("{image_id}.manifest.json"));
-    fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+    write_file_atomic(&manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
 
     Ok(DiskImageReport {
         image_id,
@@ -444,56 +617,147 @@ pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
     })
 }
 
+fn locate_image_chunk(repo: &Path, hash: &str) -> Result<PathBuf> {
+    validate_chunk_hash(hash)?;
+    let primary = repo.join(IMAGE_CHUNKS_DIR).join(&hash[..2]).join(hash);
+    if primary.exists() {
+        return Ok(primary);
+    }
+    // Read-only fallback for legacy v0.6.0 images stored under `chunks/`.
+    let legacy = repo.join("chunks").join(&hash[..2]).join(hash);
+    if legacy.exists() {
+        return Ok(legacy);
+    }
+    Err(HavenError::IntegrityFailed(format!(
+        "Missing image chunk '{hash}'"
+    )))
+}
+
+fn verify_stream_digest(file: &mut File, expected_len: u64, expected_digest: &str) -> Result<String> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut buf = vec![0u8; BLOCK_SIZE];
+    let mut hasher = blake3::Hasher::new();
+    let mut remaining = expected_len;
+    while remaining > 0 {
+        let want = (remaining as usize).min(BLOCK_SIZE);
+        let mut got = 0usize;
+        while got < want {
+            let n = file.read(&mut buf[got..want])?;
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        if got == 0 {
+            return Err(HavenError::IntegrityFailed(format!(
+                "Read-back verification hit EOF early ({remaining} byte(s) short)"
+            )));
+        }
+        hasher.update(&buf[..got]);
+        remaining -= got as u64;
+    }
+    let actual = hasher.finalize().to_hex().to_string();
+    if actual != expected_digest {
+        return Err(HavenError::IntegrityFailed(format!(
+            "Read-back verification failed: expected digest {expected_digest}, got {actual}"
+        )));
+    }
+    Ok(actual)
+}
+
+fn matched_target_size_bytes(target_device: &str, disks: &[DiskInfo]) -> Option<u64> {
+    let target_norm = target_device.trim().to_ascii_lowercase();
+    for d in disks {
+        if d.id.to_ascii_lowercase() == target_norm {
+            return Some(d.size_bytes);
+        }
+        for p in &d.partitions {
+            if p.id.to_ascii_lowercase() == target_norm {
+                return Some(p.size_bytes);
+            }
+        }
+    }
+    None
+}
+
 /// Restore a previously created Haven bare-metal disk image to a target device or file.
+/// Fully verifies ALL extents, chunk hashes, lengths, and overall digest BEFORE opening or
+/// modifying the target, uses atomic temp-file replacement for regular files, and performs a
+/// full read-back digest verification afterwards (H03, H23, H24).
 pub fn restore_disk_image(req: &DiskImageRestoreRequest) -> Result<DiskCloneReport> {
     let started = Instant::now();
-    enforce_target_safety(&req.target_device, &req.confirm_target_serial)?;
+    validate_safe_id(&req.image_id, "image_id")?;
+
+    let inventory_res = list_disks();
+    let inventory_ref = inventory_res.as_deref().map_err(|e| HavenError::Storage(e.to_string()));
+    enforce_target_safety_with_inventory(&req.target_device, &req.confirm_target_serial, inventory_ref)?;
 
     let repo = PathBuf::from(&req.repository_dir);
     let manifest_path = repo.join("images").join(format!("{}.manifest.json", req.image_id));
     let manifest: DiskImageManifest = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+    if manifest.format_version != 1 {
+        return Err(HavenError::InvalidConfig(format!(
+            "Unsupported image manifest format_version {}",
+            manifest.format_version
+        )));
+    }
+
+    // Cross-check image_repo.json header consistency when present.
+    let header_path = repo.join(IMAGE_REPO_HEADER);
+    if header_path.exists() {
+        let hdr: ImageRepoHeader = serde_json::from_slice(&fs::read(&header_path)?)?;
+        if hdr.encrypted != manifest.encrypted {
+            return Err(HavenError::IntegrityFailed(
+                "Image manifest encryption flag does not match image_repo.json".into(),
+            ));
+        }
+    }
+
+    if let Ok(ref disks) = inventory_res {
+        if let Some(target_cap) = matched_target_size_bytes(&req.target_device, disks) {
+            if target_cap > 0 && target_cap < manifest.total_bytes {
+                return Err(HavenError::InvalidConfig(format!(
+                    "Target device '{}' is too small ({target_cap} bytes < {} bytes required)",
+                    req.target_device, manifest.total_bytes
+                )));
+            }
+        }
+    }
 
     let master_key = if manifest.encrypted {
-        let hdr = manifest
-            .key_header
-            .as_ref()
-            .ok_or_else(|| HavenError::Crypto("Image manifest missing encryption key header".into()))?;
-        Some(MasterKey::unlock_repo_header(&req.passphrase, hdr)?)
+        let hdr = if let Some(ref h) = manifest.key_header {
+            h.clone()
+        } else if header_path.exists() {
+            let repo_hdr: ImageRepoHeader = serde_json::from_slice(&fs::read(&header_path)?)?;
+            repo_hdr.key_header.ok_or_else(|| {
+                HavenError::Crypto("Image manifest and repo header missing encryption key header".into())
+            })?
+        } else {
+            return Err(HavenError::Crypto(
+                "Image manifest missing encryption key header".into(),
+            ));
+        };
+        Some(MasterKey::unlock_repo_header(&req.passphrase, &hdr)?)
     } else {
         None
     };
 
-    let mut out = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&req.target_device)
-        .map_err(|e| {
-            HavenError::Storage(format!(
-                "Failed to open restore target '{}': {e}",
-                req.target_device
-            ))
-        })?;
-
+    // Phase 1: strictly read-only pre-flight verification of EVERY extent BEFORE opening target.
     let zero_buf = vec![0u8; BLOCK_SIZE];
-    let mut hasher = blake3::Hasher::new();
-    let mut bytes_copied = 0u64;
-    let mut zero_blocks_skipped = 0u64;
-
+    let mut precheck_hasher = blake3::Hasher::new();
+    let mut precheck_bytes = 0u64;
     for extent in &manifest.extents {
         match extent {
             ImageExtent::Zero { mut length } => {
                 while length > 0 {
                     let take = (length as usize).min(BLOCK_SIZE);
-                    out.write_all(&zero_buf[..take])?;
-                    hasher.update(&zero_buf[..take]);
-                    bytes_copied += take as u64;
+                    precheck_hasher.update(&zero_buf[..take]);
+                    precheck_bytes = precheck_bytes.saturating_add(take as u64);
                     length -= take as u64;
-                    zero_blocks_skipped += 1;
                 }
             }
-            ImageExtent::Chunk { hash, .. } => {
-                let chunk_path = repo.join("chunks").join(&hash[..2]).join(hash);
+            ImageExtent::Chunk { hash, raw_len } => {
+                let chunk_path = locate_image_chunk(&repo, hash)?;
                 let payload = fs::read(&chunk_path)?;
                 let compressed = if let Some(ref key) = master_key {
                     key.decrypt(&payload)?
@@ -501,71 +765,225 @@ pub fn restore_disk_image(req: &DiskImageRestoreRequest) -> Result<DiskCloneRepo
                     payload
                 };
                 let raw = zstd::decode_all(compressed.as_slice())
-                    .map_err(|e| HavenError::Storage(format!("Zstd decompression failed: {e}")))?;
-                out.write_all(&raw)?;
-                hasher.update(&raw);
-                bytes_copied += raw.len() as u64;
+                    .map_err(|e| HavenError::IntegrityFailed(format!("Zstd decompression failed for chunk '{hash}': {e}")))?;
+                if raw.len() as u64 != *raw_len {
+                    return Err(HavenError::IntegrityFailed(format!(
+                        "Chunk '{hash}' length mismatch (expected {raw_len}, got {})",
+                        raw.len()
+                    )));
+                }
+                let actual_hash = blake3::hash(&raw).to_hex().to_string();
+                if actual_hash != *hash {
+                    return Err(HavenError::IntegrityFailed(format!(
+                        "Chunk hash mismatch (expected {hash}, got {actual_hash})"
+                    )));
+                }
+                precheck_hasher.update(&raw);
+                precheck_bytes = precheck_bytes.saturating_add(raw.len() as u64);
             }
         }
     }
-
-    out.flush()?;
-    out.sync_all()?;
-
-    let computed = hasher.finalize().to_hex().to_string();
-    let verified = computed == manifest.blake3_digest;
-    if !verified {
+    if precheck_bytes != manifest.total_bytes {
         return Err(HavenError::IntegrityFailed(format!(
-            "Restored image digest mismatch (expected {}, got {computed})",
+            "Image total size mismatch (expected {}, got {precheck_bytes})",
+            manifest.total_bytes
+        )));
+    }
+    let precheck_digest = precheck_hasher.finalize().to_hex().to_string();
+    if precheck_digest != manifest.blake3_digest {
+        return Err(HavenError::IntegrityFailed(format!(
+            "Pre-flight image digest mismatch (expected {}, got {precheck_digest})",
             manifest.blake3_digest
         )));
+    }
+
+    // Phase 2: write verified contents without prematurely truncating target files.
+    let target_is_device = is_device_path(&req.target_device);
+    let target_path = PathBuf::from(&req.target_device);
+    let temp_path = if target_is_device {
+        None
+    } else {
+        if let Some(parent) = target_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let fname = target_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "restored.img".into());
+        Some(target_path.with_file_name(format!(".{fname}.{}.haven-tmp", Uuid::new_v4().simple())))
+    };
+
+    let write_path = temp_path.as_deref().unwrap_or(&target_path);
+    let mut out = if target_is_device {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(write_path)
+    } else {
+        OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(write_path)
+    }
+    .map_err(|e| {
+        HavenError::Storage(format!(
+            "Failed to open restore target '{}': {e}",
+            req.target_device
+        ))
+    })?;
+
+    let mut bytes_copied = 0u64;
+    let mut zero_blocks_written = 0u64;
+
+    let write_and_verify: Result<String> = (|| {
+        for extent in &manifest.extents {
+            match extent {
+                ImageExtent::Zero { mut length } => {
+                    while length > 0 {
+                        let take = (length as usize).min(BLOCK_SIZE);
+                        out.write_all(&zero_buf[..take])?;
+                        bytes_copied += take as u64;
+                        length -= take as u64;
+                        zero_blocks_written += 1;
+                    }
+                }
+                ImageExtent::Chunk { hash, .. } => {
+                    let chunk_path = locate_image_chunk(&repo, hash)?;
+                    let payload = fs::read(&chunk_path)?;
+                    let compressed = if let Some(ref key) = master_key {
+                        key.decrypt(&payload)?
+                    } else {
+                        payload
+                    };
+                    let raw = zstd::decode_all(compressed.as_slice())
+                        .map_err(|e| HavenError::Storage(format!("Zstd decompression failed: {e}")))?;
+                    out.write_all(&raw)?;
+                    bytes_copied += raw.len() as u64;
+                }
+            }
+        }
+        out.flush()?;
+        out.sync_all()?;
+        verify_stream_digest(&mut out, bytes_copied, &manifest.blake3_digest)
+    })();
+
+    let computed = match write_and_verify {
+        Ok(d) => d,
+        Err(e) => {
+            drop(out);
+            if let Some(ref tmp) = temp_path {
+                let _ = fs::remove_file(tmp);
+            }
+            return Err(e);
+        }
+    };
+    drop(out);
+
+    if let Some(ref tmp) = temp_path {
+        if let Err(e) = atomic_replace(tmp, &target_path) {
+            let _ = fs::remove_file(tmp);
+            return Err(e);
+        }
     }
 
     Ok(DiskCloneReport {
         source_device: manifest.source_device,
         target_device: req.target_device.clone(),
         bytes_copied,
-        zero_blocks_skipped,
-        verified,
+        zero_blocks_skipped: 0,
+        zero_blocks_written,
+        verified: true,
         blake3_hash: computed,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }
 
-fn enforce_target_safety(target_device: &str, confirm_serial: &str) -> Result<()> {
-    let target_norm = target_device.trim().to_ascii_lowercase();
-    if target_norm.is_empty() {
+/// Fail-closed target safety validator accepting an explicit inventory snapshot for deterministic testing (H23).
+pub fn enforce_target_safety_with_inventory(
+    target_device: &str,
+    confirm_serial: &str,
+    inventory: Result<&[DiskInfo]>,
+) -> Result<()> {
+    let target_trimmed = target_device.trim();
+    if target_trimmed.is_empty() {
         return Err(HavenError::InvalidConfig("Target device path is empty".into()));
     }
-    if let Ok(disks) = list_disks() {
-        for d in disks {
-            let matches_disk = d.id.to_ascii_lowercase() == target_norm
-                || d.partitions
-                    .iter()
-                    .any(|p| p.id.to_ascii_lowercase() == target_norm);
-            if matches_disk {
-                if d.is_system_disk {
-                    return Err(HavenError::InvalidConfig(format!(
-                        "Refusing to overwrite running OS/system disk '{}' ({})",
-                        d.id, d.model
-                    )));
-                }
-                let expected_serial = d.serial.trim().to_ascii_lowercase();
-                let expected_id = d.id.trim().to_ascii_lowercase();
-                let provided = confirm_serial.trim().to_ascii_lowercase();
-                if provided.is_empty() || (provided != expected_serial && provided != expected_id) {
-                    return Err(HavenError::InvalidConfig(format!(
-                        "Safety check failed: confirm target serial '{}' (or '{}') before writing to '{}'",
-                        d.serial, d.id, d.model
-                    )));
+    let target_norm = target_trimmed.to_ascii_lowercase();
+    let target_canon = fs::canonicalize(target_trimmed)
+        .ok()
+        .map(|p| p.to_string_lossy().to_ascii_lowercase());
+    let looks_like_device = is_device_path(target_trimmed)
+        || target_canon.as_deref().is_some_and(is_device_path);
+
+    let disks = match inventory {
+        Ok(d) => d,
+        Err(e) => {
+            if looks_like_device {
+                return Err(HavenError::InvalidConfig(format!(
+                    "Refusing to write to device '{target_trimmed}': disk inventory unavailable ({e})"
+                )));
+            }
+            return Ok(());
+        }
+    };
+
+    let matches_path = |candidate: &str| -> bool {
+        let c_norm = candidate.trim().to_ascii_lowercase();
+        if c_norm == target_norm {
+            return true;
+        }
+        if let Some(ref tc) = target_canon {
+            if let Ok(cc) = fs::canonicalize(candidate.trim()) {
+                if cc.to_string_lossy().to_ascii_lowercase() == *tc {
+                    return true;
                 }
             }
         }
+        false
+    };
+
+    for d in disks {
+        let matches_disk = matches_path(&d.id) || d.partitions.iter().any(|p| matches_path(&p.id));
+        if matches_disk {
+            let has_os_partition = d.partitions.iter().any(|p| {
+                p.is_boot
+                    || matches!(
+                        p.mount_point.as_deref(),
+                        Some("/") | Some("/boot") | Some("/boot/efi")
+                    )
+            });
+            if d.is_system_disk || has_os_partition {
+                return Err(HavenError::InvalidConfig(format!(
+                    "Refusing to overwrite running OS/system disk '{}' ({})",
+                    d.id, d.model
+                )));
+            }
+            let expected_serial = d.serial.trim().to_ascii_lowercase();
+            let expected_id = d.id.trim().to_ascii_lowercase();
+            let provided = confirm_serial.trim().to_ascii_lowercase();
+            if provided.is_empty() || (provided != expected_serial && provided != expected_id) {
+                return Err(HavenError::InvalidConfig(format!(
+                    "Safety check failed: confirm target serial '{}' (or '{}') before writing to '{}'",
+                    d.serial, d.id, d.model
+                )));
+            }
+            return Ok(());
+        }
+    }
+
+    if looks_like_device {
+        return Err(HavenError::InvalidConfig(format!(
+            "Refusing to write to unrecognized device '{target_trimmed}': not found in verified disk inventory"
+        )));
     }
     Ok(())
 }
 
-/// Clone a source disk/partition/image directly to a target device/image with safety locks & optional BLAKE3 verification.
+/// Clone a source disk/partition/image directly to a target device/image with safety locks,
+/// full zero-block writing, exact regular-file truncation, and read-back BLAKE3 verification (H23, H25).
 pub fn clone_disk(req: &DiskCloneRequest) -> Result<DiskCloneReport> {
     let started = Instant::now();
     if req.source_device.trim().eq_ignore_ascii_case(req.target_device.trim()) {
@@ -573,7 +991,20 @@ pub fn clone_disk(req: &DiskCloneRequest) -> Result<DiskCloneReport> {
             "Source and target devices must be different".into(),
         ));
     }
-    enforce_target_safety(&req.target_device, &req.confirm_target_serial)?;
+
+    let src_canon = fs::canonicalize(&req.source_device).ok();
+    let dst_canon = fs::canonicalize(&req.target_device).ok();
+    if let (Some(ref sc), Some(ref dc)) = (src_canon, dst_canon) {
+        if sc == dc {
+            return Err(HavenError::InvalidConfig(
+                "Source and target resolve to the same physical path".into(),
+            ));
+        }
+    }
+
+    let inventory_res = list_disks();
+    let inventory_ref = inventory_res.as_deref().map_err(|e| HavenError::Storage(e.to_string()));
+    enforce_target_safety_with_inventory(&req.target_device, &req.confirm_target_serial, inventory_ref)?;
 
     let mut src = File::open(&req.source_device).map_err(|e| {
         HavenError::Storage(format!(
@@ -581,23 +1012,43 @@ pub fn clone_disk(req: &DiskCloneRequest) -> Result<DiskCloneReport> {
             req.source_device
         ))
     })?;
-    let mut dst = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&req.target_device)
-        .map_err(|e| {
-            HavenError::Storage(format!(
-                "Failed to open target '{}': {e} (Administrator/root privileges may be required)",
-                req.target_device
-            ))
-        })?;
+    let src_len = src.metadata().ok().filter(|m| m.is_file()).map(|m| m.len());
+    if let (Some(need), Ok(ref disks)) = (src_len, &inventory_res) {
+        if let Some(cap) = matched_target_size_bytes(&req.target_device, disks) {
+            if cap > 0 && cap < need {
+                return Err(HavenError::InvalidConfig(format!(
+                    "Target device '{}' is too small ({cap} bytes < {need} bytes required)",
+                    req.target_device
+                )));
+            }
+        }
+    }
+
+    let target_is_device = is_device_path(&req.target_device);
+    let mut dst = if target_is_device {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&req.target_device)
+    } else {
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&req.target_device)
+    }
+    .map_err(|e| {
+        HavenError::Storage(format!(
+            "Failed to open target '{}': {e} (Administrator/root privileges may be required)",
+            req.target_device
+        ))
+    })?;
 
     let mut buf = vec![0u8; BLOCK_SIZE];
     let mut src_hasher = blake3::Hasher::new();
     let mut bytes_copied = 0u64;
-    let mut zero_blocks_skipped = 0u64;
+    let mut zero_blocks_written = 0u64;
 
     loop {
         let mut filled = 0usize;
@@ -614,13 +1065,17 @@ pub fn clone_disk(req: &DiskCloneRequest) -> Result<DiskCloneReport> {
         let slice = &buf[..filled];
         src_hasher.update(slice);
 
-        if req.skip_zero_blocks && is_all_zero(slice) {
-            zero_blocks_skipped += 1;
+        if is_all_zero(slice) {
+            zero_blocks_written += 1;
         }
+        // Always write every block including all-zero blocks so stale target data is cleared (H25).
         dst.write_all(slice)?;
         bytes_copied += filled as u64;
     }
 
+    if !target_is_device {
+        dst.set_len(bytes_copied)?;
+    }
     dst.flush()?;
     dst.sync_all()?;
 
@@ -628,46 +1083,31 @@ pub fn clone_disk(req: &DiskCloneRequest) -> Result<DiskCloneReport> {
     let mut verified = false;
 
     if req.verify_after_clone {
-        dst.seek(SeekFrom::Start(0))?;
-        let mut verify_hasher = blake3::Hasher::new();
-        let mut remaining = bytes_copied;
-        while remaining > 0 {
-            let want = (remaining as usize).min(BLOCK_SIZE);
-            let mut got = 0usize;
-            while got < want {
-                let n = dst.read(&mut buf[got..want])?;
-                if n == 0 {
-                    break;
-                }
-                got += n;
+        verify_stream_digest(&mut dst, bytes_copied, &src_digest)?;
+        if !target_is_device {
+            let actual_len = dst.metadata()?.len();
+            if actual_len != bytes_copied {
+                return Err(HavenError::IntegrityFailed(format!(
+                    "Target file length mismatch after clone (expected {bytes_copied}, got {actual_len})"
+                )));
             }
-            if got == 0 {
-                break;
-            }
-            verify_hasher.update(&buf[..got]);
-            remaining -= got as u64;
         }
-        let dst_digest = verify_hasher.finalize().to_hex().to_string();
-        verified = dst_digest == src_digest;
-        if !verified {
-            return Err(HavenError::IntegrityFailed(format!(
-                "Clone verification failed: source digest {src_digest} != target digest {dst_digest}"
-            )));
-        }
+        verified = true;
     }
 
     Ok(DiskCloneReport {
         source_device: req.source_device.clone(),
         target_device: req.target_device.clone(),
         bytes_copied,
-        zero_blocks_skipped,
+        zero_blocks_skipped: 0,
+        zero_blocks_written,
         verified,
         blake3_hash: src_digest,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }
 
-/// Generate a self-contained Bootable Rescue USB Kit, WinPE ADK builder script, or Linux Rescue ISO.
+/// Generate an offline Haven Rescue Kit, WinPE ADK builder script, or non-bootable Linux data ISO (H26, H31).
 pub fn build_rescue_media(
     req: &RescueMediaRequest,
     jobs_reference_json: Option<&str>,
@@ -677,6 +1117,7 @@ pub fn build_rescue_media(
     fs::create_dir_all(&kit_dir)?;
 
     let mut files_created = Vec::new();
+    let mut cli_embedded = false;
 
     // 1. Copy the companion `haven` CLI binary if present next to the current executable.
     if let Ok(exe) = std::env::current_exe() {
@@ -687,18 +1128,20 @@ pub fn build_rescue_media(
                 let dest = kit_dir.join(cli_name);
                 if fs::copy(&candidate, &dest).is_ok() {
                     files_created.push(dest.display().to_string());
+                    cli_embedded = true;
                 }
             }
         }
     }
 
-    // 2. Write offline bare-metal recovery README.
+    // 2. Write offline bare-metal recovery README with honest bootability notice.
     let readme_path = kit_dir.join("README-RESCUE.txt");
     let readme = format!(
         "Haven v{} — Offline Bare-Metal Rescue Kit\n\
          =================================================\n\n\
-         This folder contains everything needed to unlock encrypted Haven backups\n\
-         and restore bare-metal disk/partition images offline from WinPE or Linux Live USB:\n\n\
+         IMPORTANT: This kit is an offline recovery file package (NOT a live OS boot image).\n\
+         Use it from an existing Windows Recovery/WinPE USB or Linux Live USB, OR compile a\n\
+         bootable WinPE ISO with Microsoft Windows ADK using build-winpe-iso.ps1.\n\n\
          1. Windows Recovery / WinPE:\n\
             - Open an Administrator PowerShell in this folder and run:\n\
                 .\\haven-recover.ps1\n\
@@ -707,40 +1150,50 @@ pub fn build_rescue_media(
          2. Linux Live USB (Alpine / Ubuntu / Fedora / SystemRescue):\n\
             - Run as root:\n\
                 sudo ./haven-recover.sh\n\
-            - To package a bootable ISO directly on Linux (requires xorriso or mkisofs):\n\
+            - To package a NON-BOOTABLE offline data ISO (requires xorriso or mkisofs):\n\
                 ./build-linux-rescue-iso.sh\n\n\
-         3. Direct CLI commands:\n\
+         3. Direct CLI commands (pass encryption passphrase via HAVEN_PASSPHRASE env var):\n\
             haven disks\n\
-            haven restore-image <repo_dir> <image_id> <target_device> --passphrase <pass>\n",
+            HAVEN_PASSPHRASE=... haven restore-image <repo_dir> <image_id> <target_device> --confirm-serial <serial>\n",
         crate::APP_VERSION
     );
     fs::write(&readme_path, readme)?;
     files_created.push(readme_path.display().to_string());
 
-    // 3. Interactive Windows / WinPE recovery helper script.
+    // 3. Interactive Windows / WinPE recovery helper script (masked passphrase via HAVEN_PASSPHRASE, H31).
     let ps_recover = kit_dir.join("haven-recover.ps1");
     fs::write(
         &ps_recover,
         r#"# Haven Offline Bare-Metal Recovery Wizard (WinPE / Windows)
+$ErrorActionPreference = 'Stop'
 Write-Host "=== Haven Offline Rescue Environment ===" -ForegroundColor Cyan
 $haven = Join-Path $PSScriptRoot "haven.exe"
 if (-not (Test-Path $haven)) {
-  Write-Warning "haven.exe not found in $PSScriptRoot. Copy haven.exe into this folder first."
+  Write-Error "haven.exe not found in $PSScriptRoot. Copy haven.exe into this folder first."
   exit 1
 }
 Write-Host "`nDetected disks:" -ForegroundColor Yellow
 & $haven disks
+if ($LASTEXITCODE -ne 0) { throw "haven disks failed with exit code $LASTEXITCODE" }
 $repo = Read-Host "`nPath to Haven Image Repository folder (e.g. E:\HavenImages)"
 $img  = Read-Host "Image ID (see images\*.manifest.json, e.g. img-a1b2c3d4e5f6)"
 $dst  = Read-Host "Target Device or File (e.g. \\.\PhysicalDrive1)"
 $ser  = Read-Host "Confirm Target Disk Serial Number"
-$pass = Read-Host "Encryption Passphrase (leave empty if unencrypted)"
-& $haven restore-image $repo $img $dst --confirm-serial $ser --passphrase $pass
+$sec  = Read-Host "Encryption Passphrase (leave empty if unencrypted)" -AsSecureString
+$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+try {
+  $env:HAVEN_PASSPHRASE = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+  & $haven restore-image $repo $img $dst --confirm-serial $ser
+  if ($LASTEXITCODE -ne 0) { throw "haven restore-image failed with exit code $LASTEXITCODE" }
+} finally {
+  Remove-Item Env:HAVEN_PASSPHRASE -ErrorAction SilentlyContinue
+  if ($bstr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
 "#,
     )?;
     files_created.push(ps_recover.display().to_string());
 
-    // 4. Interactive Linux Live USB recovery helper script.
+    // 4. Interactive Linux Live USB recovery helper script (masked input via stty -echo & HAVEN_PASSPHRASE, H31).
     let sh_recover = kit_dir.join("haven-recover.sh");
     fs::write(
         &sh_recover,
@@ -764,9 +1217,21 @@ printf "Target Device (e.g. /dev/sdb): "
 read -r DST
 printf "Confirm Target Disk Serial: "
 read -r SER
-printf "Encryption Passphrase (empty if unencrypted): "
-read -r PASS
-"$HAVEN" restore-image "$REPO" "$IMG" "$DST" --confirm-serial "$SER" --passphrase "$PASS"
+PASS=""
+if [ -t 0 ]; then
+  trap 'stty echo 2>/dev/null || true' EXIT INT TERM
+  printf "Encryption Passphrase (empty if unencrypted): "
+  stty -echo
+  read -r PASS
+  stty echo
+  trap - EXIT INT TERM
+  echo ""
+else
+  printf "Encryption Passphrase (empty if unencrypted): "
+  read -r PASS
+fi
+HAVEN_PASSPHRASE="$PASS" "$HAVEN" restore-image "$REPO" "$IMG" "$DST" --confirm-serial "$SER"
+unset PASS
 "#,
     )?;
     #[cfg(unix)]
@@ -776,7 +1241,7 @@ read -r PASS
     }
     files_created.push(sh_recover.display().to_string());
 
-    // 5. WinPE ISO builder script (uses Windows ADK when installed).
+    // 5. WinPE ISO builder script with strict $ErrorActionPreference + $LASTEXITCODE checks (H26).
     let winpe_adk_dir = Path::new(
         r"C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Windows Preinstallation Environment",
     );
@@ -786,6 +1251,7 @@ read -r PASS
         &winpe_builder,
         r#"# Builds a bootable Haven WinPE ISO using the Microsoft Windows ADK + WinPE Add-on
 param([string]$OutIso = "$PSScriptRoot\Haven-WinPE-Rescue.iso")
+$ErrorActionPreference = 'Stop'
 $adk = "C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Windows Preinstallation Environment"
 if (-not (Test-Path $adk)) {
   Write-Error "Windows ADK + WinPE Add-on not found. Download it from https://learn.microsoft.com/windows-hardware/get-started/adk-install"
@@ -794,18 +1260,31 @@ if (-not (Test-Path $adk)) {
 $work = Join-Path $env:TEMP "HavenWinPE"
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
 cmd /c "`"$adk\copype.cmd`" amd64 `"$work`""
+if ($LASTEXITCODE -ne 0) { throw "copype.cmd failed with exit code $LASTEXITCODE" }
 $mount = Join-Path $work "mount"
-dism /Mount-Image /ImageFile:"$work\media\sources\boot.wim" /index:1 /MountDir:"$mount"
-New-Item -ItemType Directory -Force -Path "$mount\Haven" | Out-Null
-Copy-Item "$PSScriptRoot\*" "$mount\Haven\" -Force
-dism /Unmount-Image /MountDir:"$mount" /Commit
+$mounted = $false
+try {
+  dism /Mount-Image /ImageFile:"$work\media\sources\boot.wim" /index:1 /MountDir:"$mount"
+  if ($LASTEXITCODE -ne 0) { throw "dism /Mount-Image failed with exit code $LASTEXITCODE" }
+  $mounted = $true
+  New-Item -ItemType Directory -Force -Path "$mount\Haven" | Out-Null
+  Copy-Item "$PSScriptRoot\*" "$mount\Haven\" -Force
+  dism /Unmount-Image /MountDir:"$mount" /Commit
+  if ($LASTEXITCODE -ne 0) { throw "dism /Unmount-Image /Commit failed with exit code $LASTEXITCODE" }
+  $mounted = $false
+} finally {
+  if ($mounted) {
+    dism /Unmount-Image /MountDir:"$mount" /Discard | Out-Null
+  }
+}
 cmd /c "`"$adk\MakeWinPEMedia.cmd`" /ISO `"$work`" `"$OutIso`""
+if ($LASTEXITCODE -ne 0) { throw "MakeWinPEMedia.cmd failed with exit code $LASTEXITCODE" }
 Write-Host "Created bootable WinPE ISO: $OutIso" -ForegroundColor Green
 "#,
     )?;
     files_created.push(winpe_builder.display().to_string());
 
-    // 6. Linux ISO builder script + optional direct ISO creation when xorriso/mkisofs is present.
+    // 6. Linux non-bootable offline data ISO builder script.
     let iso_tool = find_iso_tool();
     let linux_builder = kit_dir.join("build-linux-rescue-iso.sh");
     fs::write(
@@ -813,16 +1292,16 @@ Write-Host "Created bootable WinPE ISO: $OutIso" -ForegroundColor Green
         r#"#!/usr/bin/env sh
 set -eu
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-OUT="${1:-$DIR/../Haven-Rescue.iso}"
+OUT="${1:-$DIR/../Haven-Rescue-Data.iso}"
 if command -v xorriso >/dev/null 2>&1; then
   xorriso -as mkisofs -o "$OUT" -V "HAVEN_RESCUE" -R -J "$DIR"
 elif command -v mkisofs >/dev/null 2>&1; then
   mkisofs -o "$OUT" -V "HAVEN_RESCUE" -R -J "$DIR"
 else
-  echo "Install xorriso or mkisofs to build an ISO image." >&2
+  echo "Install xorriso or mkisofs to build a non-bootable offline data ISO." >&2
   exit 1
 fi
-echo "Created ISO: $OUT"
+echo "Created non-bootable offline data ISO: $OUT (mount inside a Linux Live USB to run haven-recover.sh)"
 "#,
     )?;
     #[cfg(unix)]
@@ -841,17 +1320,17 @@ echo "Created ISO: $OUT"
         }
     }
 
-    // 8. If `linux_iso` was requested and an ISO generator is installed, create Haven-Rescue.iso now.
+    // 8. If `linux_iso` was requested and an ISO generator is installed, build a non-bootable data ISO now.
     let mut final_output = kit_dir.display().to_string();
     let mut notes = if winpe_adk_detected {
-        "Rescue kit created. Windows ADK WinPE detected — run build-winpe-iso.ps1 to compile a bootable WinPE ISO.".to_string()
+        "Offline recovery kit created. Windows ADK WinPE detected — run build-winpe-iso.ps1 to compile a bootable WinPE ISO.".to_string()
     } else {
-        "Rescue kit created. Copy this folder onto a USB drive (or run build-winpe-iso.ps1 with Windows ADK / build-linux-rescue-iso.sh with xorriso).".to_string()
+        "Offline recovery file package created (non-bootable). Copy this folder onto a Live USB or run build-winpe-iso.ps1 with Windows ADK.".to_string()
     };
 
     if req.mode == "linux_iso" {
         if let Some(ref tool) = iso_tool {
-            let iso_path = out_root.join("Haven-Rescue.iso");
+            let iso_path = out_root.join("Haven-Rescue-Data.iso");
             let mut cmd = Command::new(tool);
             if tool == "xorriso" {
                 cmd.args(["-as", "mkisofs"]);
@@ -865,20 +1344,33 @@ echo "Created ISO: $OUT"
                 "-J",
                 &kit_dir.to_string_lossy(),
             ]);
-            if let Ok(st) = cmd.status() {
-                if st.success() {
-                    final_output = iso_path.display().to_string();
-                    files_created.push(final_output.clone());
-                    notes = format!("Rescue ISO built directly using {tool}.");
-                }
+            let st = cmd
+                .status()
+                .map_err(|e| HavenError::Storage(format!("Failed to execute {tool}: {e}")))?;
+            if !st.success() {
+                return Err(HavenError::Storage(format!(
+                    "{tool} failed with status {st}"
+                )));
             }
+            final_output = iso_path.display().to_string();
+            files_created.push(final_output.clone());
+            notes = format!(
+                "Non-bootable offline data ISO built using {tool}. Mount this ISO inside a Linux Live USB to run haven-recover.sh."
+            );
         }
+    }
+
+    if !cli_embedded {
+        notes.push_str(
+            " WARNING: haven CLI binary was not found next to the executable; copy haven/haven.exe into Haven-Rescue/ before offline recovery.",
+        );
     }
 
     Ok(RescueMediaReport {
         output_path: final_output,
         mode: req.mode.clone(),
         files_created,
+        cli_embedded,
         winpe_adk_detected,
         iso_tool_detected: iso_tool,
         notes,

@@ -54,6 +54,8 @@ pub enum ChunkLocation {
 pub struct ChunkStore {
     pub locations: HashMap<String, ChunkLocation>,
     pub packs: HashMap<String, PackIndex>,
+    pub missing_packs: Vec<String>,
+    pub corrupt_indices: Vec<String>,
     pack_cache: VecDeque<(String, Vec<u8>)>,
 }
 
@@ -62,6 +64,8 @@ impl ChunkStore {
         Self {
             locations: HashMap::new(),
             packs: HashMap::new(),
+            missing_packs: Vec::new(),
+            corrupt_indices: Vec::new(),
             pack_cache: VecDeque::with_capacity(PACK_CACHE_CAPACITY),
         }
     }
@@ -72,33 +76,58 @@ impl ChunkStore {
     ) -> Result<Self> {
         let mut store = Self::empty();
 
-        // 1. Load packfile indices (`index/<pack_id>.idx`).
-        let index_keys = backend.list("index").await.unwrap_or_default();
+        // 1. Discover physically present packfiles (`packs/<pack_id>.pack`).
+        let pack_keys = backend.list("packs").await?;
+        let mut live_packs: HashSet<String> = HashSet::new();
+        for pkey in pack_keys {
+            if let Some(fname) = pkey.rsplit('/').next() {
+                if let Some(pid) = fname.strip_suffix(".pack") {
+                    live_packs.insert(pid.to_string());
+                }
+            }
+        }
+
+        // 2. Load packfile indices (`index/<pack_id>.idx`), strictly tracking corrupt/missing items.
+        let index_keys = backend.list("index").await?;
         for idx_key in index_keys {
             if !idx_key.ends_with(".idx") {
                 continue;
             }
-            let Ok(blob) = backend.get(&idx_key).await else {
-                continue;
+            let blob = match backend.get(&idx_key).await {
+                Ok(b) => b,
+                Err(_) => {
+                    store.corrupt_indices.push(idx_key);
+                    continue;
+                }
             };
             let dec = match master_key {
                 Some(k) => match k.decrypt(&blob) {
                     Ok(d) => d,
-                    Err(_) => continue,
+                    Err(_) => {
+                        store.corrupt_indices.push(idx_key);
+                        continue;
+                    }
                 },
                 None => blob,
             };
             let Ok(raw) = decompress_chunk(&dec) else {
+                store.corrupt_indices.push(idx_key);
                 continue;
             };
             let Ok(index) = serde_json::from_slice::<PackIndex>(&raw) else {
+                store.corrupt_indices.push(idx_key);
                 continue;
             };
+            if !live_packs.contains(&index.pack_id) {
+                // Do NOT register chunks from an index whose backing `.pack` file is missing (H08).
+                store.missing_packs.push(index.pack_id);
+                continue;
+            }
             store.register_index(index);
         }
 
-        // 2. Register any legacy loose chunks (`chunks/<ab>/<hash>`) for v0.1/v0.2 backward compatibility.
-        let loose_keys = backend.list("chunks").await.unwrap_or_default();
+        // 3. Register any legacy loose chunks (`chunks/<ab>/<hash>`) for v0.1/v0.2 backward compatibility.
+        let loose_keys = backend.list("chunks").await?;
         for key in loose_keys {
             if let Some(hash) = key.rsplit('/').next() {
                 store

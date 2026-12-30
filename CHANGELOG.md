@@ -5,6 +5,56 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-30
+
+Comprehensive security, data-integrity, and reliability hardening release resolving all **40 findings (H01–H40, including all 17 P0 items)** from the Haven 0.6.0 technical audit. All 13 external audit integration tests (`crates/haven-core/tests/review.rs`) now pass unmodified alongside 20 new regression tests (`crates/haven-core/tests/hardening.rs`).
+
+### Security & Data Integrity
+- **Repository Header, Read-Only Verify & Lock Safety (H01, H02, H08, H09, H13, H17)**:
+  - `verify_repository` / `verify_repository_sample` are strictly read-only (never initialize `repo.json` on empty targets), report every unreadable snapshot manifest and corrupt pack index, flag empty repositories (`empty_repository`), and perform full ordered file reconstruction and BLAKE3 hash/length verification at 100%.
+  - `ChunkStore::load` propagates listing errors, loads `packs/` first, and never registers chunks whose `.pack` object is missing so Full backups cannot reference orphaned indices.
+  - `prune_repository` aborts with zero deletions on any corrupt snapshot manifest, corrupt pack index, or unreadable image manifest, protects all live pack entries with full bounds/decrypt/decompress/BLAKE3 verification before repacking, verifies newly written packs exist before deleting old ones, and reports `deletion_errors`.
+  - Added repository lock guards (`RepoLockGuard`) plus daemon-side per-repository async mutexes (`repo_locks`) and atomic single-lock `active_runs` registration.
+  - Post-backup maintenance now runs sample verification **before** auto-prune and skips pruning/compaction on any verification, replication, anomaly, or partial-read error.
+- **Job Isolation, Safety Floor & Append-Only Policy (H05, H10, H33)**:
+  - Migrated SQLite `snapshots` table to composite primary key `(job_id, id)`. Retention pruning partitions by owner `job_id` while protecting chunks referenced by all foreign jobs and all disk images. `SyncRepoSnapshots` and `PruneJob` keep owner isolation instead of rewriting foreign snapshot ownership.
+  - All-zero GFS retention policies now enforce a safety floor retaining at least the newest snapshot.
+  - Added repository-wide `repo_policy.json` append-only enforcement so a second job on the same repository cannot prune or delete snapshots.
+- **Backup Completeness, Fast-Skip Accuracy, Replication & Dry-Run (H06, H07, H11, H12, H18, H19, H20, H21)**:
+  - Missing source paths fail immediately; read/stat errors are recorded in `partial_errors` (downgrading status to `Warning` and suppressing fast-skip cache replacement, auto-prune, and post-backup shutdown). Anomaly detection triggers on 100% disappearance even when fewer than 10 files existed previously.
+  - Fast-skip cache now checks `modified_nsec`, `inode`, `ctime_unix`, and `source_root` so same-second edits and renamed source roots are never skipped.
+  - Replication executes before primary manifest publication so `replicated = true` persists accurately; failed replication downgrades status to `Warning` and suppresses auto-prune.
+  - `dry_run_backup` shares effective backup-mode planning (accurate periodic Full read estimates) and excludes root directory metadata from file/byte totals.
+  - Implemented explicit `SymlinkPolicy::StoreLink` symlink restoration, `exclude_dir_subtree_reason` full-subtree pruning, `validate_target_source_overlap` checks on backup/upsert/import, live-file re-stat retry with `bytes_read` verification, and worker-scoped low thread priority (`apply_low_thread_priority`).
+- **Storage Adapters (H14, H27, H31)**:
+  - `local`, `s3`, `azure`, `webdav`, `rclone`, and `sftp` strictly distinguish `404`/not-found from HTTP, IO, auth, or malformed-response errors; `local::put` uses `sync_all()` + atomic replace (`MoveFileExW` on Windows, `rename` on Unix).
+  - Replaced manual XML substring scanning in `s3.rs`, `azure.rs`, and `webdav.rs` with strict `quick-xml` parsing.
+  - Added persistent SFTP `known_hosts.json` host-key verification (`verify_host_key`) with explicit `SHA256:...` pinning (`host_key_fingerprint`) and TOFU pinning restricted to `Test Connection`.
+  - Replaced Windows SMB `net use` CLI password invocation with Win32 `WNetAddConnection2W` and propagated authentication errors.
+- **Restore & Mount Safety (H15, H16, H22)**:
+  - Restore validates relative path components, rejects traversal and redirected symlink/reparse escapes, strips Unix SUID/SGID/sticky bits (`& 0o0777`), validates symlink targets stay inside the destination root, and publishes temp files atomically without deleting existing targets before replacement.
+  - Snapshot mounts use unique private staging directories (`0o700`), verify available free space (`statvfs` / `GetDiskFreeSpaceExW`), discard staging directories on errors, enforce read-only permissions strictly, and clearly label mounts as temporary decrypted copies.
+- **Bare-Metal Imaging, Cloning & Rescue Media (H03, H04, H23, H24, H25, H26, H31, H39)**:
+  - Isolated bare-metal images into `image_chunks/` with a shared `image_repo.json` encryption header so 2nd+ encrypted images reuse the same master key, reject encryption-mode mismatches, and never collide with file-backup `chunks/` (with legacy read-only fallback).
+  - `list_disks` propagates enumeration errors; `enforce_target_safety_with_inventory` fails closed on missing/empty inventory, unrecognized devices, OS/boot disks or partitions, and mismatched serials; `clone_disk` checks canonical path aliases and target capacity.
+  - `restore_disk_image` pre-verifies **every** extent, length, chunk hash, and total BLAKE3 digest before opening/modifying the target, writes regular files atomically via temp file, and performs full read-back verification.
+  - `clone_disk` always writes all-zero blocks honestly (`zero_blocks_written`), truncates longer pre-existing target files, and runs full read-back verification.
+  - `build_rescue_media` reports `cli_embedded` (warning when CLI is absent), adds strict `$ErrorActionPreference = 'Stop'` and `$LASTEXITCODE` checks in `build-winpe-iso.ps1`, masks passphrases via `HAVEN_PASSPHRASE` (`Read-Host -AsSecureString` / `stty -echo`), and clearly labels Linux ISOs as **non-bootable offline data ISOs**.
+  - Added a dedicated **Restore Image** sub-tab in `DisksView.tsx` wired to `restoreDiskImage` with serial confirmation and `HoldToConfirm`.
+- **IPC, Updater, Secrets, Export/Import & Daemon Reliability (H28, H29, H30, H32, H34, H35, H36, H37, H38, H40)**:
+  - Scoped IPC endpoints per user (hashed Windows Named Pipe `haven-daemon-<12 hex>`, Unix `0o700` dir / `0o600` socket), enforced 8 MiB line cap + 30s timeout, and redacted secrets in `ListJobs` / `GetSettings` / `ImportRepository` responses with sentinel merging on write.
+  - `updater.rs` enforces allowlisted HTTPS GitHub release URLs, safe artifact filenames, and mandatory 64-hex SHA-256 verification before downloading or installing.
+  - `secrets.rs` propagates sealing/unsealing errors and seals `smtp.password`, `gotify_token`, and `webhook_url`; `export_bundle` rejects `include_secrets = true` without a passphrase and strips `webhook_url` in sanitized exports; `import_bundle` validates atomically in one transaction, disables imported jobs, and clears shell hooks.
+  - `update_job_run_state` updates only run timestamps/status on existing jobs so concurrent edits or deletions are never overwritten or resurrected.
+  - `CdpDebouncer` retains deferred batches (`deferred_ready`) across blocked ticks, `spawn_cdp_watcher` fails if zero sources can be watched, `havend` queues overlapping CDP triggers via `cdp_pending_rerun`, and `cdp_compact_after_count` is now enforced.
+  - `scheduler.rs` separates `last_run_at`, `last_success_at`, and `last_scheduled_run_at` with DST-safe slot resolution, weekly catch-up, failure backoff, and edge-triggered USB connect detection (`usb_present`).
+  - `platform::resolve_usb_target_path` fails closed when a configured volume label is absent and preserves nested Linux subpaths.
+  - Propagated a single correlation `run_id` across IPC start, live progress, and `RunRecord` history; logged DB persistence errors visibly.
+
+### Changed
+- **Reproducible Builds**: Both `Cargo.lock` and `apps/haven-ui/src-tauri/Cargo.lock` are now tracked in Git, and GitHub Actions CI enforces `cargo test --locked --workspace` on both Windows and Linux.
+- **UI Clarifications**: Added optional SSH Host Key Fingerprint inputs in `JobEditorModal` and `ImportRepoModal`, retention all-zero safety-floor note, repository-wide Append-Only clarification, decrypted-copy mount notice, and honest non-bootable Linux Data ISO labeling.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added

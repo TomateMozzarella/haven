@@ -136,51 +136,60 @@ pub fn apply_low_priority() {
     }
 }
 
-/// Resolve a local/USB repository path, matching Windows volume label or serial number
-/// (via `GetLogicalDrives` + `GetVolumeInformationW`) so backups survive drive-letter changes.
+/// Lower ONLY the current worker thread's scheduling priority so the daemon control plane stays responsive.
+pub fn apply_low_thread_priority() {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        }
+    }
+}
+
+/// Resolve a local/USB repository path, matching volume label or serial number so backups survive
+/// mount-point or drive-letter changes. When `volume_label` is configured, NEVER falls back to an
+/// unverified arbitrary path if the volume does not match (H37).
 pub fn resolve_usb_target_path(
     configured_path: &str,
     volume_label: Option<&str>,
 ) -> Option<PathBuf> {
     let trimmed_label = volume_label.map(str::trim).filter(|s| !s.is_empty());
 
-    #[cfg(target_os = "windows")]
     if let Some(label) = trimmed_label {
-        if let Some(root) = find_windows_volume_root(label) {
-            let sub = strip_windows_drive_prefix(configured_path);
-            let resolved = if sub.is_empty() {
-                PathBuf::from(root)
-            } else {
-                PathBuf::from(root).join(sub)
-            };
-            return Some(resolved);
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    if let Some(label) = trimmed_label {
-        if !configured_path.is_empty() && Path::new(configured_path).exists() {
-            return Some(PathBuf::from(configured_path));
-        }
-        let user = std::env::var("USER").unwrap_or_default();
-        let candidates = [
-            format!("/media/{user}/{label}"),
-            format!("/run/media/{user}/{label}"),
-            format!("/mnt/{label}"),
-        ];
-        for cand in candidates {
-            let p = Path::new(&cand);
-            if p.exists() {
-                let tail = configured_path
-                    .split('/')
-                    .rfind(|s| !s.is_empty())
-                    .unwrap_or("");
-                return Some(if tail.is_empty() || tail.eq_ignore_ascii_case(label) {
-                    p.to_path_buf()
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(root) = find_windows_volume_root(label) {
+                let sub = strip_windows_drive_prefix(configured_path);
+                let resolved = if sub.is_empty() {
+                    PathBuf::from(root)
                 } else {
-                    p.join(tail)
+                    PathBuf::from(root).join(sub)
+                };
+                return Some(resolved);
+            }
+            return None;
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(mount_root) = find_linux_volume_mount(label) {
+                let sub = extract_linux_relative_subpath(configured_path, label);
+                return Some(if sub.is_empty() {
+                    mount_root
+                } else {
+                    mount_root.join(sub)
                 });
             }
+            return None;
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            let _ = label;
+            return None;
         }
     }
 
@@ -188,6 +197,67 @@ pub fn resolve_usb_target_path(
         return Some(PathBuf::from(configured_path));
     }
     None
+}
+
+#[cfg(target_os = "linux")]
+fn find_linux_volume_mount(label_or_uuid: &str) -> Option<PathBuf> {
+    // 1. Check udev by-label / by-uuid links against /proc/mounts.
+    for dir in ["/dev/disk/by-label", "/dev/disk/by-uuid"] {
+        let link = Path::new(dir).join(label_or_uuid);
+        if let Ok(target_dev) = std::fs::canonicalize(&link) {
+            let target_str = target_dev.to_string_lossy();
+            if let Ok(mounts) = std::fs::read_to_string("/proc/mounts") {
+                for line in mounts.lines() {
+                    let mut parts = line.split_whitespace();
+                    let dev = parts.next().unwrap_or("");
+                    let mnt = parts.next().unwrap_or("");
+                    if !mnt.is_empty() && dev == target_str.as_ref() {
+                        return Some(PathBuf::from(mnt.replace("\\040", " ")));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: exact standard mount directory name matching the volume label.
+    let user = std::env::var("USER").unwrap_or_default();
+    let candidates = [
+        format!("/media/{user}/{label_or_uuid}"),
+        format!("/run/media/{user}/{label_or_uuid}"),
+        format!("/mnt/{label_or_uuid}"),
+    ];
+    for cand in candidates {
+        let p = Path::new(&cand);
+        if p.exists() {
+            return Some(p.to_path_buf());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn extract_linux_relative_subpath(configured_path: &str, label: &str) -> PathBuf {
+    let trimmed = configured_path.trim();
+    if trimmed.is_empty() {
+        return PathBuf::new();
+    }
+    // Strip standard removable mount prefix (`/media/<user>/<vol>/...`, `/run/media/<user>/<vol>/...`, `/mnt/<vol>/...`)
+    // preserving ALL nested relative path components.
+    let comps: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    if comps.len() >= 4 && comps[0] == "run" && comps[1] == "media" {
+        return comps[4..].iter().collect();
+    }
+    if comps.len() >= 3 && comps[0] == "media" {
+        return comps[3..].iter().collect();
+    }
+    if comps.len() >= 2 && comps[0] == "mnt" {
+        return comps[2..].iter().collect();
+    }
+    // If path contains the label segment directly, keep everything after it.
+    if let Some(pos) = comps.iter().position(|c| c.eq_ignore_ascii_case(label)) {
+        return comps[pos + 1..].iter().collect();
+    }
+    PathBuf::new()
 }
 
 #[cfg(target_os = "windows")]

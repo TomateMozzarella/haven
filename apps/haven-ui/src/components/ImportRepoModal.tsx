@@ -199,6 +199,7 @@ export function ImportRepoModal({
                 </button>
               </div>
               <input className={`col-span-2 ${inputCls}`} value={target.remote_path} onChange={(e) => setTarget({ ...target, remote_path: e.target.value })} placeholder={t.remotePath} />
+              <input className={`col-span-2 ${inputCls} font-mono text-xs`} value={target.host_key_fingerprint ?? ""} onChange={(e) => setTarget({ ...target, host_key_fingerprint: e.target.value || undefined })} placeholder="SSH Host Key Fingerprint (SHA256:..., optional)" />
             </div>
           )}
 

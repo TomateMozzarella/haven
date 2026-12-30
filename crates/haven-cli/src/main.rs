@@ -99,6 +99,14 @@ enum Commands {
     },
 }
 
+fn resolve_cli_passphrase(flag_value: String) -> String {
+    if !flag_value.is_empty() {
+        flag_value
+    } else {
+        std::env::var("HAVEN_PASSPHRASE").unwrap_or_default()
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -120,7 +128,7 @@ async fn main() -> Result<()> {
             let rep = haven_core::disks::create_disk_image(&haven_core::model::DiskImageRequest {
                 source_device,
                 destination_dir,
-                passphrase,
+                passphrase: resolve_cli_passphrase(passphrase),
                 compression_level: compression,
                 skip_zero_blocks,
                 use_vss: true,
@@ -140,7 +148,7 @@ async fn main() -> Result<()> {
                     repository_dir,
                     image_id,
                     target_device,
-                    passphrase,
+                    passphrase: resolve_cli_passphrase(passphrase),
                     confirm_target_serial: confirm_serial,
                 })?;
             println!("{}", serde_json::to_string_pretty(&rep)?);

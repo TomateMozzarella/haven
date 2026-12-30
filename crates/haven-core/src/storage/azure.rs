@@ -207,39 +207,77 @@ fn urlencoding_simple(s: &str) -> String {
     out
 }
 
-fn parse_azure_list_xml(xml: &str) -> (Vec<String>, Option<String>) {
-    let mut names = Vec::new();
-    let mut rest = xml;
-    while let Some(start) = rest.find("<Blob>") {
-        let after = &rest[start + 6..];
-        let Some(end) = after.find("</Blob>") else {
-            break;
-        };
-        let block = &after[..end];
-        if let Some(ns) = block.find("<Name>") {
-            let na = &block[ns + 6..];
-            if let Some(ne) = na.find("</Name>") {
-                names.push(unescape_xml(&na[..ne]));
-            }
-        }
-        rest = &after[end + 7..];
-    }
-    let next_marker = xml.find("<NextMarker>").and_then(|s| {
-        let after = &xml[s + 12..];
-        after
-            .find("</NextMarker>")
-            .map(|e| unescape_xml(&after[..e]))
-            .filter(|m| !m.is_empty())
-    });
-    (names, next_marker)
-}
+pub(crate) fn parse_azure_list_xml(xml: &str) -> Result<(Vec<String>, Option<String>)> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
 
-fn unescape_xml(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+
+    let mut saw_root = false;
+    let mut closed_root = false;
+    let mut in_blob = false;
+    let mut current_tag: Option<String> = None;
+    let mut text_buf = String::new();
+    let mut names = Vec::new();
+    let mut next_marker: Option<String> = None;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                if name == "EnumerationResults" {
+                    saw_root = true;
+                } else if name == "Blob" {
+                    in_blob = true;
+                } else if matches!(name.as_str(), "Name" | "NextMarker") {
+                    current_tag = Some(name);
+                    text_buf.clear();
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if current_tag.is_some() {
+                    let unescaped = t
+                        .unescape()
+                        .map_err(|e| HavenError::Storage(format!("Azure XML text error: {e}")))?;
+                    text_buf.push_str(&unescaped);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                if name == "EnumerationResults" {
+                    closed_root = true;
+                } else if name == "Blob" {
+                    in_blob = false;
+                } else if current_tag.as_deref() == Some(name.as_str()) {
+                    match name.as_str() {
+                        "Name" if in_blob => names.push(text_buf.clone()),
+                        "NextMarker" if !text_buf.is_empty() => {
+                            next_marker = Some(text_buf.clone());
+                        }
+                        _ => {}
+                    }
+                    current_tag = None;
+                    text_buf.clear();
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(HavenError::Storage(format!(
+                    "Malformed Azure Blob list XML: {e}"
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_root || !closed_root {
+        return Err(HavenError::Storage(
+            "Malformed Azure Blob list XML: missing or unclosed <EnumerationResults>".into(),
+        ));
+    }
+
+    Ok((names, next_marker))
 }
 
 #[async_trait]
@@ -304,7 +342,16 @@ impl StorageBackend for AzureBlobBackend {
             .send()
             .await
             .map_err(|e| HavenError::Storage(format!("Azure HEAD failed: {e}")))?;
-        Ok(resp.status().is_success())
+        let status = resp.status();
+        if status.is_success() {
+            Ok(true)
+        } else if status.as_u16() == 404 {
+            Ok(false)
+        } else {
+            Err(HavenError::Storage(format!(
+                "Azure HEAD '{key}' failed (HTTP {status})"
+            )))
+        }
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
@@ -360,7 +407,7 @@ impl StorageBackend for AzureBlobBackend {
                 .text()
                 .await
                 .map_err(|e| HavenError::Storage(e.to_string()))?;
-            let (names, next) = parse_azure_list_xml(&xml);
+            let (names, next) = parse_azure_list_xml(&xml)?;
             for name in names {
                 let rel = name.strip_prefix(&strip).unwrap_or(&name).to_string();
                 results.push(rel);
@@ -412,8 +459,13 @@ mod tests {
           </Blobs>
           <NextMarker>tok-99</NextMarker>
         </EnumerationResults>"#;
-        let (names, next) = parse_azure_list_xml(xml);
+        let (names, next) = parse_azure_list_xml(xml).unwrap();
         assert_eq!(names, vec!["haven/packs/01.pack", "haven/snapshots/a&b.snap"]);
         assert_eq!(next.as_deref(), Some("tok-99"));
+    }
+
+    #[test]
+    fn rejects_malformed_azure_xml() {
+        assert!(parse_azure_list_xml("<EnumerationResults><Blobs><Blob><Name>a").is_err());
     }
 }

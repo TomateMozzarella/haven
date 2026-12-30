@@ -633,7 +633,7 @@ export function SettingsView({
               <div className="glass-surface rounded-xl p-3.5">
                 <div className="text-xs text-slate-500 dark:text-slate-400">{t.installedVersion}</div>
                 <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  v{daemonStatus?.version ?? "0.6.0"}
+                  v{daemonStatus?.version ?? "0.7.0"}
                 </div>
               </div>
               <div className="glass-surface rounded-xl p-3.5">

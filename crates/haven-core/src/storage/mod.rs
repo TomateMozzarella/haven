@@ -32,9 +32,23 @@ pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>>
             usb_volume_label,
             ..
         } => {
-            let resolved = resolve_usb_target_path(path, usb_volume_label.as_deref())
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.clone());
+            let trimmed_label = usb_volume_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let resolved = if let Some(label) = trimmed_label {
+                resolve_usb_target_path(path, Some(label))
+                    .map(|p| p.to_string_lossy().to_string())
+                    .ok_or_else(|| {
+                        crate::error::HavenError::Storage(format!(
+                            "Configured USB volume '{label}' is not connected or mounted"
+                        ))
+                    })?
+            } else {
+                resolve_usb_target_path(path, None)
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.clone())
+            };
             Ok(Arc::new(local::LocalBackend::new(resolved)?))
         }
         StorageTarget::Smb {
@@ -58,6 +72,7 @@ pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>>
             password,
             private_key_path,
             remote_path,
+            host_key_fingerprint,
         } => Ok(Arc::new(retry::RetryingBackend::new(
             Arc::new(sftp::SftpBackend::new(
                 host,
@@ -66,6 +81,7 @@ pub fn create_backend(target: &StorageTarget) -> Result<Arc<dyn StorageBackend>>
                 password.clone(),
                 private_key_path.clone(),
                 remote_path,
+                host_key_fingerprint.clone(),
             )?),
             3,
         ))),

@@ -257,7 +257,16 @@ impl StorageBackend for S3Backend {
         let resp = self
             .signed_request(Method::HEAD, Some(&fk), "", Vec::new())
             .await?;
-        Ok(resp.status().is_success())
+        let status = resp.status();
+        if status.is_success() {
+            Ok(true)
+        } else if status.as_u16() == 404 {
+            Ok(false)
+        } else {
+            Err(HavenError::Storage(format!(
+                "S3 HEAD '{key}' failed ({status})"
+            )))
+        }
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
@@ -295,8 +304,11 @@ impl StorageBackend for S3Backend {
                     resp.status()
                 )));
             }
-            let xml = resp.text().await.unwrap_or_default();
-            let (page_keys, next_token) = parse_list_v2_xml(&xml, &strip_prefix);
+            let xml = resp
+                .text()
+                .await
+                .map_err(|e| HavenError::Storage(format!("S3 LIST body read failed: {e}")))?;
+            let (page_keys, next_token) = parse_list_v2_xml(&xml, &strip_prefix)?;
             keys.extend(page_keys);
 
             match next_token {
@@ -338,51 +350,97 @@ pub(crate) fn build_list_v2_query(prefix: &str, continuation_token: Option<&str>
     }
 }
 
-fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = xml.find(&open)? + open.len();
-    let end = xml[start..].find(&close)?;
-    Some(xml_unescape(&xml[start..start + end]))
-}
+/// Parse an S3 ListObjectsV2 XML response strictly using `quick-xml`, returning keys
+/// (with `strip_prefix` removed) and the `NextContinuationToken` when `IsTruncated` is `true`.
+pub(crate) fn parse_list_v2_xml(
+    xml: &str,
+    strip_prefix: &str,
+) -> Result<(Vec<String>, Option<String>)> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
 
-pub(crate) fn xml_unescape(input: &str) -> String {
-    input
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-}
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
 
-/// Parse an S3 ListObjectsV2 XML response, returning keys (with `strip_prefix` removed)
-/// and the `NextContinuationToken` when `IsTruncated` is `true`.
-pub(crate) fn parse_list_v2_xml(xml: &str, strip_prefix: &str) -> (Vec<String>, Option<String>) {
+    let mut saw_root = false;
+    let mut closed_root = false;
+    let mut in_contents = false;
+    let mut current_tag: Option<String> = None;
+    let mut text_buf = String::new();
     let mut keys = Vec::new();
-    let mut rest = xml;
-    while let Some(start) = rest.find("<Key>") {
-        rest = &rest[start + 5..];
-        if let Some(end) = rest.find("</Key>") {
-            let decoded = xml_unescape(&rest[..end]);
-            let clean = decoded
-                .strip_prefix(strip_prefix)
-                .unwrap_or(&decoded)
-                .to_string();
-            keys.push(clean);
-            rest = &rest[end + 6..];
-        } else {
-            break;
+    let mut is_truncated = false;
+    let mut next_token: Option<String> = None;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                if name == "ListBucketResult" {
+                    saw_root = true;
+                } else if name == "Contents" {
+                    in_contents = true;
+                } else if matches!(name.as_str(), "Key" | "IsTruncated" | "NextContinuationToken") {
+                    current_tag = Some(name);
+                    text_buf.clear();
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if current_tag.is_some() {
+                    let unescaped = t
+                        .unescape()
+                        .map_err(|e| HavenError::Storage(format!("S3 XML text decode error: {e}")))?;
+                    text_buf.push_str(&unescaped);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                if name == "ListBucketResult" {
+                    closed_root = true;
+                } else if name == "Contents" {
+                    in_contents = false;
+                } else if current_tag.as_deref() == Some(name.as_str()) {
+                    match name.as_str() {
+                        "Key" if in_contents => {
+                            let clean = text_buf
+                                .strip_prefix(strip_prefix)
+                                .unwrap_or(&text_buf)
+                                .to_string();
+                            keys.push(clean);
+                        }
+                        "IsTruncated" => {
+                            is_truncated = text_buf.trim().eq_ignore_ascii_case("true");
+                        }
+                        "NextContinuationToken" if !text_buf.is_empty() => {
+                            next_token = Some(text_buf.clone());
+                        }
+                        _ => {}
+                    }
+                    current_tag = None;
+                    text_buf.clear();
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(HavenError::Storage(format!(
+                    "Malformed S3 ListObjectsV2 XML: {e}"
+                )));
+            }
+            _ => {}
         }
     }
-    let truncated = extract_xml_tag(xml, "IsTruncated")
-        .map(|v| v.trim().eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    let next_token = if truncated {
-        extract_xml_tag(xml, "NextContinuationToken")
-    } else {
-        None
-    };
-    (keys, next_token)
+
+    if !saw_root || !closed_root {
+        return Err(HavenError::Storage(
+            "Malformed S3 ListObjectsV2 XML: missing or unclosed <ListBucketResult>".into(),
+        ));
+    }
+    if is_truncated && next_token.as_deref().is_none_or(str::is_empty) {
+        return Err(HavenError::Storage(
+            "S3 LIST response is truncated without NextContinuationToken".into(),
+        ));
+    }
+
+    Ok((keys, if is_truncated { next_token } else { None }))
 }
 
 #[cfg(test)]
@@ -409,7 +467,7 @@ mod tests {
             <Contents><Key>haven/chunks/a&amp;b</Key></Contents>
             <Contents><Key>haven/chunks/c&lt;d&gt;</Key></Contents>
         </ListBucketResult>"#;
-        let (keys1, tok1) = parse_list_v2_xml(page1, "haven/");
+        let (keys1, tok1) = parse_list_v2_xml(page1, "haven/").unwrap();
         assert_eq!(keys1, vec!["chunks/a&b", "chunks/c<d>"]);
         assert_eq!(tok1.as_deref(), Some("tok+1&2"));
 
@@ -417,8 +475,18 @@ mod tests {
             <IsTruncated>false</IsTruncated>
             <Contents><Key>haven/packs/p1.pack</Key></Contents>
         </ListBucketResult>"#;
-        let (keys2, tok2) = parse_list_v2_xml(page2, "haven/");
+        let (keys2, tok2) = parse_list_v2_xml(page2, "haven/").unwrap();
         assert_eq!(keys2, vec!["packs/p1.pack"]);
         assert!(tok2.is_none());
+    }
+
+    #[test]
+    fn list_v2_xml_rejects_malformed_and_truncated_without_token() {
+        assert!(parse_list_v2_xml("<ListBucketResult><Contents><Key>a", "").is_err());
+        assert!(parse_list_v2_xml(
+            "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
+            ""
+        )
+        .is_err());
     }
 }

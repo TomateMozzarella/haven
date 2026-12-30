@@ -12,6 +12,10 @@ const PREFIX_DPAPI: &str = "dpapi:";
 const PREFIX_SEALED: &str = "sealed:";
 const NONCE_LEN: usize = 24;
 
+/// Sentinel returned to IPC UI clients in place of stored credentials so secrets
+/// are never leaked over local IPC read endpoints.
+pub const SECRET_REDACTED_SENTINEL: &str = "__HAVEN_SECRET_REDACTED__";
+
 /// Seal a sensitive credential for local SQLite storage.
 /// - On installed Windows systems: protected via Win32 DPAPI (`CryptProtectData`).
 /// - On Linux or in Portable Mode: encrypted with XChaCha20-Poly1305 using a machine-bound key.
@@ -78,10 +82,14 @@ fn derive_machine_key() -> Result<[u8; 32]> {
         if let Ok(bytes) = std::fs::read(&key_file) {
             if bytes.len() == 32 {
                 seed.extend_from_slice(&bytes);
+            } else {
+                return Err(HavenError::Crypto(
+                    "Corrupt local secret key file (.haven-machine-key)".into(),
+                ));
             }
         } else {
             if let Some(parent) = key_file.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                std::fs::create_dir_all(parent)?;
             }
             let mut rnd = [0u8; 32];
             rand::thread_rng().fill_bytes(&mut rnd);
@@ -89,7 +97,7 @@ fn derive_machine_key() -> Result<[u8; 32]> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600));
+                std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))?;
             }
             seed.extend_from_slice(&rnd);
         }
@@ -206,24 +214,23 @@ fn dpapi_unprotect(b64: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn transform_target_secrets(target: &mut StorageTarget, f: impl Fn(&str) -> Result<String>) {
+fn transform_target_secrets(
+    target: &mut StorageTarget,
+    f: &impl Fn(&str) -> Result<String>,
+) -> Result<()> {
     match target {
         StorageTarget::Local { .. } | StorageTarget::Rclone { .. } => {}
         StorageTarget::Smb { password, .. }
         | StorageTarget::Sftp { password, .. }
         | StorageTarget::WebDav { password, .. } => {
             if let Some(ref mut p) = password {
-                if let Ok(next) = f(p) {
-                    *p = next;
-                }
+                *p = f(p)?;
             }
         }
         StorageTarget::S3 {
             secret_access_key, ..
         } => {
-            if let Ok(next) = f(secret_access_key) {
-                *secret_access_key = next;
-            }
+            *secret_access_key = f(secret_access_key)?;
         }
         StorageTarget::AzureBlob {
             sas_token,
@@ -231,63 +238,201 @@ fn transform_target_secrets(target: &mut StorageTarget, f: impl Fn(&str) -> Resu
             ..
         } => {
             if let Some(ref mut s) = sas_token {
-                if let Ok(next) = f(s) {
-                    *s = next;
-                }
+                *s = f(s)?;
             }
             if let Some(ref mut k) = shared_key {
-                if let Ok(next) = f(k) {
-                    *k = next;
-                }
+                *k = f(k)?;
             }
         }
     }
+    Ok(())
 }
 
-pub fn seal_job(job: &BackupJob) -> BackupJob {
+/// Strictly seal all secrets in a backup job; propagates any sealing error instead of leaving plaintext.
+pub fn seal_job(job: &BackupJob) -> Result<BackupJob> {
     let mut out = job.clone();
     if let Some(ref mut p) = out.passphrase {
-        if let Ok(sealed) = seal_secret(p) {
-            *p = sealed;
-        }
+        *p = seal_secret(p)?;
     }
-    transform_target_secrets(&mut out.target, seal_secret);
+    transform_target_secrets(&mut out.target, &seal_secret)?;
     if let Some(ref mut rep) = out.replication_target {
-        transform_target_secrets(rep, seal_secret);
+        transform_target_secrets(rep, &seal_secret)?;
     }
-    out
+    Ok(out)
 }
 
-pub fn unseal_job(job: &BackupJob) -> BackupJob {
+/// Unseal all secrets in a backup job loaded from local SQLite.
+pub fn unseal_job(job: &BackupJob) -> Result<BackupJob> {
     let mut out = job.clone();
     if let Some(ref mut p) = out.passphrase {
-        if let Ok(plain) = unseal_secret(p) {
-            *p = plain;
-        }
+        *p = unseal_secret(p)?;
     }
-    transform_target_secrets(&mut out.target, unseal_secret);
+    transform_target_secrets(&mut out.target, &unseal_secret)?;
     if let Some(ref mut rep) = out.replication_target {
-        transform_target_secrets(rep, unseal_secret);
+        transform_target_secrets(rep, &unseal_secret)?;
+    }
+    Ok(out)
+}
+
+/// Strictly seal all secrets in application settings (SMTP password, Gotify token, webhook URL).
+pub fn seal_settings(settings: &AppSettings) -> Result<AppSettings> {
+    let mut out = settings.clone();
+    if let Some(ref mut p) = out.smtp.password {
+        *p = seal_secret(p)?;
+    }
+    if let Some(ref mut t) = out.gotify_token {
+        *t = seal_secret(t)?;
+    }
+    if let Some(ref mut w) = out.webhook_url {
+        *w = seal_secret(w)?;
+    }
+    Ok(out)
+}
+
+/// Unseal all secrets in application settings loaded from local SQLite.
+pub fn unseal_settings(settings: &AppSettings) -> Result<AppSettings> {
+    let mut out = settings.clone();
+    if let Some(ref mut p) = out.smtp.password {
+        *p = unseal_secret(p)?;
+    }
+    if let Some(ref mut t) = out.gotify_token {
+        *t = unseal_secret(t)?;
+    }
+    if let Some(ref mut w) = out.webhook_url {
+        *w = unseal_secret(w)?;
+    }
+    Ok(out)
+}
+
+fn redact_opt(opt: &mut Option<String>) {
+    if opt.as_deref().is_some_and(|s| !s.is_empty()) {
+        *opt = Some(SECRET_REDACTED_SENTINEL.to_string());
+    }
+}
+
+fn redact_target(target: &mut StorageTarget) {
+    match target {
+        StorageTarget::Local { .. } | StorageTarget::Rclone { .. } => {}
+        StorageTarget::Smb { password, .. }
+        | StorageTarget::Sftp { password, .. }
+        | StorageTarget::WebDav { password, .. } => redact_opt(password),
+        StorageTarget::S3 {
+            secret_access_key, ..
+        } => {
+            if !secret_access_key.is_empty() {
+                *secret_access_key = SECRET_REDACTED_SENTINEL.to_string();
+            }
+        }
+        StorageTarget::AzureBlob {
+            sas_token,
+            shared_key,
+            ..
+        } => {
+            redact_opt(sas_token);
+            redact_opt(shared_key);
+        }
+    }
+}
+
+/// Replace stored secret values with a sentinel before returning jobs over IPC.
+pub fn redact_job(job: &BackupJob) -> BackupJob {
+    let mut out = job.clone();
+    redact_opt(&mut out.passphrase);
+    redact_target(&mut out.target);
+    if let Some(ref mut rep) = out.replication_target {
+        redact_target(rep);
     }
     out
 }
 
-pub fn seal_settings(settings: &AppSettings) -> AppSettings {
+/// Replace stored secret values with a sentinel before returning settings over IPC.
+pub fn redact_settings(settings: &AppSettings) -> AppSettings {
     let mut out = settings.clone();
-    if let Some(ref mut p) = out.smtp.password {
-        if let Ok(sealed) = seal_secret(p) {
-            *p = sealed;
+    redact_opt(&mut out.smtp.password);
+    redact_opt(&mut out.gotify_token);
+    redact_opt(&mut out.webhook_url);
+    out
+}
+
+fn merge_opt(incoming: &mut Option<String>, existing: Option<&str>) {
+    if incoming.as_deref() == Some(SECRET_REDACTED_SENTINEL) {
+        *incoming = existing.map(|s| s.to_string());
+    }
+}
+
+pub fn merge_redacted_target(incoming: &mut StorageTarget, existing: Option<&StorageTarget>) {
+    let Some(ex) = existing else {
+        return;
+    };
+    match (incoming, ex) {
+        (
+            StorageTarget::Smb { password: inc, .. },
+            StorageTarget::Smb { password: old, .. },
+        )
+        | (
+            StorageTarget::Sftp { password: inc, .. },
+            StorageTarget::Sftp { password: old, .. },
+        )
+        | (
+            StorageTarget::WebDav { password: inc, .. },
+            StorageTarget::WebDav { password: old, .. },
+        ) => merge_opt(inc, old.as_deref()),
+        (
+            StorageTarget::S3 {
+                secret_access_key: inc,
+                ..
+            },
+            StorageTarget::S3 {
+                secret_access_key: old,
+                ..
+            },
+        ) => {
+            if inc == SECRET_REDACTED_SENTINEL {
+                *inc = old.clone();
+            }
+        }
+        (
+            StorageTarget::AzureBlob {
+                sas_token: inc_s,
+                shared_key: inc_k,
+                ..
+            },
+            StorageTarget::AzureBlob {
+                sas_token: old_s,
+                shared_key: old_k,
+                ..
+            },
+        ) => {
+            merge_opt(inc_s, old_s.as_deref());
+            merge_opt(inc_k, old_k.as_deref());
+        }
+        _ => {}
+    }
+}
+
+/// Restore sentinel-redacted secrets in an incoming job from the existing persisted job.
+pub fn merge_redacted_job(incoming: &BackupJob, existing: Option<&BackupJob>) -> BackupJob {
+    let mut out = incoming.clone();
+    if let Some(ex) = existing {
+        merge_opt(&mut out.passphrase, ex.passphrase.as_deref());
+        merge_redacted_target(&mut out.target, Some(&ex.target));
+        if let Some(ref mut rep) = out.replication_target {
+            merge_redacted_target(rep, ex.replication_target.as_ref());
         }
     }
     out
 }
 
-pub fn unseal_settings(settings: &AppSettings) -> AppSettings {
-    let mut out = settings.clone();
-    if let Some(ref mut p) = out.smtp.password {
-        if let Ok(plain) = unseal_secret(p) {
-            *p = plain;
-        }
+/// Restore sentinel-redacted secrets in incoming settings from existing persisted settings.
+pub fn merge_redacted_settings(
+    incoming: &AppSettings,
+    existing: Option<&AppSettings>,
+) -> AppSettings {
+    let mut out = incoming.clone();
+    if let Some(ex) = existing {
+        merge_opt(&mut out.smtp.password, ex.smtp.password.as_deref());
+        merge_opt(&mut out.gotify_token, ex.gotify_token.as_deref());
+        merge_opt(&mut out.webhook_url, ex.webhook_url.as_deref());
     }
     out
 }

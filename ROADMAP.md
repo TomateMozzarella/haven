@@ -85,10 +85,19 @@ Delivers **all Category A daily-driver priorities** and resolves every gap surfa
 
 ---
 
-## v0.6.0 — Bare-Metal Imaging, Cloning & Rescue Media *(Current Release — Category C2)*
+## v0.6.0 — Bare-Metal Imaging, Cloning & Rescue Media *(Released)*
 - [x] **Full Disk & Partition Imaging**: Sparse-aware 4 MiB aligned raw volume capture (`crates/haven-core/src/disks.rs`, Windows VSS live volume support + Linux block devices) with BLAKE3 deduplication, Zstd compression, optional AES-256-GCM encryption, and bit-exact image restore
 - [x] **Safe Disk Cloning**: 1:1 disk/partition cloning with OS system-disk lock, target serial confirmation, **Hold-to-Confirm**, and optional post-clone BLAKE3 verification
 - [x] **Bootable Rescue USB / ISO Builder**: Self-contained offline recovery kit (`Haven-Rescue/`) with offline-capable `haven` CLI (`disks`, `image`, `restore-image`, `clone`, `rescue`), interactive WinPE & Linux Live scripts, Windows ADK WinPE ISO script, and direct Linux ISO packaging
+
+---
+
+## v0.7.0 — Security & Reliability Hardening *(Current Release)*
+Resolves all **40 findings (H01–H40, including 17 P0 items)** from the Haven 0.6.0 external audit:
+- [x] **Data Integrity & Repository Safety (H01–H13, H17)**: Full-file 100% verify, strict read-only verify, abort-on-corrupt prune, isolated `image_chunks/` + `image_repo.json`, owner-isolated composite PK snapshots, all-zero retention safety floor, repo locks, verify-before-prune ordering, sub-second/inode/source-root fast-skip cache, and verified repack
+- [x] **Storage, Restore & Mount Hardening (H14–H22, H27, H31)**: Strict HTTP/IO error propagation with `quick-xml` parsing, atomic temp-file writes, traversal/symlink/SUID restore guards, honest symlink handling, full subtree directory exclusion, overlap blocking, private mount dirs with free-space check, SFTP `known_hosts.json` pinning, and Win32 `WNetAddConnection2W` SMB auth
+- [x] **Bare-Metal & Rescue Hardening (H23–H26, H39)**: Fail-closed device safety validation, pre-verified atomic image restore with read-back digest check, honest zero-block clone + tail truncation, masked `HAVEN_PASSPHRASE` rescue scripts, honest non-bootable Linux data ISO label, and **Restore Image** tab in `DisksView`
+- [x] **Daemon, IPC, Updater, Secrets & Scheduler (H28–H30, H32–H38, H40)**: Per-user scoped IPC with size/timeout caps and secret redaction, mandatory SHA-256 + allowlisted HTTPS updater, strict secret sealing (SMTP/Gotify/Webhook) and safe atomic bundle import, repository-wide Append-Only policy, `update_job_run_state`, deferred CDP retention & compaction, DST-safe `last_scheduled_run_at` scheduling, edge-triggered USB connect, correlation `run_id`, and tracked `Cargo.lock` files (`--locked` CI)
 
 ---
 

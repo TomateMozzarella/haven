@@ -62,6 +62,7 @@ impl<R: Read> Read for TeeHashReader<R> {
 pub struct StreamingFileChunker {
     cdc: StreamCDC<TeeHashReader<BufReader<File>>>,
     hasher: Arc<Mutex<blake3::Hasher>>,
+    bytes_read: u64,
     done: bool,
 }
 
@@ -78,6 +79,7 @@ impl StreamingFileChunker {
         Ok(Self {
             cdc,
             hasher,
+            bytes_read: 0,
             done: false,
         })
     }
@@ -93,7 +95,9 @@ impl StreamingFileChunker {
         for _ in 0..max_chunks {
             match self.cdc.next() {
                 Some(Ok(chunk)) => {
-                    batch_bytes += chunk.data.len();
+                    let len = chunk.data.len();
+                    batch_bytes += len;
+                    self.bytes_read = self.bytes_read.saturating_add(len as u64);
                     batch.push(chunk.data);
                     if batch_bytes >= max_batch_bytes {
                         break;
@@ -112,6 +116,10 @@ impl StreamingFileChunker {
             }
         }
         Ok(batch)
+    }
+
+    pub fn bytes_read(&self) -> u64 {
+        self.bytes_read
     }
 
     /// Finalize the incremental full-file BLAKE3 hash (call after `next_batch` returns empty).

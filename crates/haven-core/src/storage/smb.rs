@@ -40,21 +40,72 @@ impl SmbBackend {
     async fn ensure_connected(&self) -> Result<()> {
         #[cfg(target_os = "windows")]
         {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             if let Some(ref user) = self.username {
+                let share = self.share_path.clone();
                 let full_user = match &self.domain {
                     Some(d) if !d.is_empty() => format!("{d}\\{user}"),
                     _ => user.clone(),
                 };
-                let mut cmd = tokio::process::Command::new("net");
-                cmd.creation_flags(CREATE_NO_WINDOW);
-                cmd.args(["use", &self.share_path]);
-                if let Some(ref pass) = self.password {
-                    cmd.arg(pass);
-                }
-                cmd.arg(format!("/user:{full_user}"));
-                cmd.arg("/persistent:no");
-                let _ = cmd.output().await;
+                let pass_opt = self.password.clone();
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    use std::os::windows::ffi::OsStrExt;
+                    use windows_sys::Win32::Foundation::{
+                        ERROR_ALREADY_ASSIGNED, ERROR_DEVICE_ALREADY_REMEMBERED, NO_ERROR,
+                    };
+                    use windows_sys::Win32::NetworkManagement::WNet::{
+                        WNetAddConnection2W, NETRESOURCEW, RESOURCETYPE_DISK,
+                    };
+
+                    let mut remote_w: Vec<u16> = std::ffi::OsStr::new(&share)
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let user_w: Vec<u16> = std::ffi::OsStr::new(&full_user)
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let pass_w: Option<Vec<u16>> = pass_opt.map(|p| {
+                        std::ffi::OsStr::new(&p)
+                            .encode_wide()
+                            .chain(std::iter::once(0))
+                            .collect()
+                    });
+
+                    let nr = NETRESOURCEW {
+                        dwScope: 0,
+                        dwType: RESOURCETYPE_DISK,
+                        dwDisplayType: 0,
+                        dwUsage: 0,
+                        lpLocalName: std::ptr::null_mut(),
+                        lpRemoteName: remote_w.as_mut_ptr(),
+                        lpComment: std::ptr::null_mut(),
+                        lpProvider: std::ptr::null_mut(),
+                    };
+
+                    let rc = unsafe {
+                        WNetAddConnection2W(
+                            &nr,
+                            pass_w
+                                .as_ref()
+                                .map(|v| v.as_ptr())
+                                .unwrap_or(std::ptr::null()),
+                            user_w.as_ptr(),
+                            0,
+                        )
+                    };
+                    if rc == NO_ERROR
+                        || rc == ERROR_ALREADY_ASSIGNED
+                        || rc == ERROR_DEVICE_ALREADY_REMEMBERED
+                    {
+                        Ok(())
+                    } else {
+                        Err(HavenError::Storage(format!(
+                            "SMB authentication failed for '{share}' (Win32 error {rc})"
+                        )))
+                    }
+                })
+                .await
+                .map_err(|e| HavenError::Storage(format!("SMB connect task failed: {e}")))??;
             }
         }
         #[cfg(not(target_os = "windows"))]
