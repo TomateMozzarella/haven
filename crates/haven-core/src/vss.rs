@@ -56,6 +56,10 @@ impl VssGuard {
         self.mapped_root.is_some()
     }
 
+    pub fn shadow_device(&self) -> Option<&Path> {
+        self.mapped_root.as_deref()
+    }
+
     pub fn resolve_path(&self, original: &Path) -> PathBuf {
         let Some(ref root) = self.mapped_root else {
             return original.to_path_buf();

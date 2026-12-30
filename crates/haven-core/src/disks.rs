@@ -16,9 +16,10 @@ use crate::crypto::{MasterKey, RepoKeyHeader};
 use crate::error::{HavenError, Result};
 use crate::model::{
     CipherSuite, DiskCloneReport, DiskCloneRequest, DiskImageReport, DiskImageRequest,
-    DiskImageRestoreRequest, DiskInfo, DiskInventory, PartitionInfo, RescueMediaReport,
-    RescueMediaRequest,
+    DiskImageRestoreRequest, DiskInfo, DiskInventory, RescueMediaReport, RescueMediaRequest,
 };
+#[cfg(target_os = "linux")]
+use crate::model::PartitionInfo;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -303,7 +304,7 @@ pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
     // On Windows, if `use_vss` is enabled and source looks like a drive letter (e.g. `\\.\C:` or `C:`),
     // capture a live VSS shadow copy so mounted OS volumes can be imaged cleanly.
     #[cfg(windows)]
-    let _vss_guard: Option<crate::vss::VssSnapshot>;
+    let _vss_guard: Option<crate::vss::VssGuard>;
     let read_path: PathBuf = {
         #[cfg(windows)]
         {
@@ -314,17 +315,13 @@ pub fn create_disk_image(req: &DiskImageRequest) -> Result<DiskImageReport> {
                 && trimmed.as_bytes()[0].is_ascii_alphabetic()
             {
                 let drive_root = format!("{}:\\", trimmed.chars().next().unwrap().to_ascii_uppercase());
-                match crate::vss::VssSnapshot::create(&drive_root) {
-                    Ok(snap) => {
-                        let shadow = snap.shadow_root().to_path_buf();
-                        _vss_guard = Some(snap);
-                        shadow
-                    }
-                    Err(_) => {
-                        _vss_guard = None;
-                        PathBuf::from(&req.source_device)
-                    }
-                }
+                let guard = crate::vss::VssGuard::acquire(Path::new(&drive_root), true);
+                let resolved = guard
+                    .shadow_device()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from(&req.source_device));
+                _vss_guard = Some(guard);
+                resolved
             } else {
                 _vss_guard = None;
                 PathBuf::from(&req.source_device)
