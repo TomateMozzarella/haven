@@ -282,7 +282,7 @@ pub async fn install_update(
     {
         let stage_dir = std::env::temp_dir().join("haven-update");
         std::fs::create_dir_all(&stage_dir)?;
-        let staged_path = stage_dir.join(filename);
+        let staged_path = stage_dir.join(&filename);
         std::fs::write(&staged_path, &bytes)?;
 
         if filename.ends_with(".exe") {

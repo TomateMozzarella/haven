@@ -12,20 +12,27 @@ use haven_core::engine::{
 };
 use haven_core::error::HavenError;
 use haven_core::model::{
-    AppSettings, BackupJob, BackupMode, CipherSuite, ConflictStrategy, DiskCloneRequest,
-    DiskImageRequest, DiskImageRestoreRequest, DiskInfo, FileEntry, PartitionInfo, RestoreRequest,
-    RunStatus, Snapshot, SnapshotSummary, StorageTarget, SymlinkPolicy,
+    AppSettings, BackupJob, ConflictStrategy, DiskCloneRequest, DiskImageRequest,
+    DiskImageRestoreRequest, DiskInfo, FileEntry, PartitionInfo, RestoreRequest, RunStatus,
+    SnapshotSummary, StorageTarget,
 };
+#[cfg(unix)]
+use haven_core::model::{BackupMode, CipherSuite, Snapshot, SymlinkPolicy};
 use haven_core::mount::SnapshotMountManager;
 use haven_core::chunker::compress_chunk;
-use haven_core::pack::{chunk_storage_key, pack_data_key};
+#[cfg(unix)]
+use haven_core::pack::chunk_storage_key;
+use haven_core::pack::pack_data_key;
 #[cfg(target_os = "linux")]
 use haven_core::platform::extract_linux_relative_subpath;
 use haven_core::platform::resolve_usb_target_path;
 use haven_core::secrets::{seal_settings, unseal_settings};
+#[cfg(unix)]
 use haven_core::storage::local::LocalBackend;
 use haven_core::storage::sftp::verify_host_key;
+#[cfg(unix)]
 use haven_core::storage::StorageBackend;
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
