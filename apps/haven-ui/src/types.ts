@@ -366,3 +366,99 @@ export interface AppSettings {
   default_bandwidth_limit_kib_s: number;
   log_retention_days: number;
 }
+
+export interface PartitionInfo {
+  id: string;
+  number: number;
+  label: string;
+  mount_point?: string | null;
+  filesystem: string;
+  size_bytes: number;
+  used_bytes?: number | null;
+  offset_bytes: number;
+  is_boot: boolean;
+}
+
+export interface DiskInfo {
+  id: string;
+  model: string;
+  serial: string;
+  size_bytes: number;
+  bus_type: string;
+  partition_style: string;
+  is_system_disk: boolean;
+  is_removable: boolean;
+  partitions: PartitionInfo[];
+}
+
+export interface DiskInventory {
+  is_elevated: boolean;
+  platform: string;
+  disks: DiskInfo[];
+}
+
+export interface DiskImageRequest {
+  source_device: string;
+  destination_dir: string;
+  passphrase: string;
+  compression_level: number;
+  skip_zero_blocks: boolean;
+  use_vss: boolean;
+}
+
+export interface DiskImageReport {
+  image_id: string;
+  source_device: string;
+  destination_dir: string;
+  total_bytes: number;
+  allocated_bytes: number;
+  stored_bytes: number;
+  zero_blocks_skipped: number;
+  chunks_written: number;
+  chunks_reused: number;
+  blake3_digest: string;
+  encrypted: boolean;
+  duration_ms: number;
+}
+
+export interface DiskImageRestoreRequest {
+  repository_dir: string;
+  image_id: string;
+  target_device: string;
+  passphrase: string;
+  confirm_target_serial: string;
+}
+
+export interface DiskCloneRequest {
+  source_device: string;
+  target_device: string;
+  confirm_target_serial: string;
+  verify_after_clone: boolean;
+  skip_zero_blocks: boolean;
+}
+
+export interface DiskCloneReport {
+  source_device: string;
+  target_device: string;
+  bytes_copied: number;
+  zero_blocks_skipped: number;
+  verified: boolean;
+  blake3_hash: string;
+  duration_ms: number;
+}
+
+export interface RescueMediaRequest {
+  output_dir: string;
+  mode: "usb_kit" | "winpe_script" | "linux_iso";
+  include_current_config: boolean;
+}
+
+export interface RescueMediaReport {
+  output_path: string;
+  mode: string;
+  files_created: string[];
+  winpe_adk_detected: boolean;
+  iso_tool_detected?: string | null;
+  notes: string;
+}
+

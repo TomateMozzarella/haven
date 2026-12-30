@@ -879,6 +879,97 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             Err(e) => IpcResponse::err(e.to_string()),
         },
         IpcRequest::ListMounts => IpcResponse::success(state.mounts.list()),
+        IpcRequest::ListDisks => match tokio::task::spawn_blocking(haven_core::disks::get_disk_inventory).await {
+            Ok(Ok(inv)) => IpcResponse::success(inv),
+            Ok(Err(e)) => IpcResponse::err(e.to_string()),
+            Err(e) => IpcResponse::err(e.to_string()),
+        },
+        IpcRequest::CreateDiskImage(req) => {
+            let src = req.source_device.clone();
+            match tokio::task::spawn_blocking(move || haven_core::disks::create_disk_image(&req)).await {
+                Ok(Ok(rep)) => {
+                    let _ = state.db.add_log(
+                        "info",
+                        None,
+                        &format!(
+                            "Created bare-metal image {} from {} ({} bytes stored)",
+                            rep.image_id, src, rep.stored_bytes
+                        ),
+                    );
+                    IpcResponse::success(rep)
+                }
+                Ok(Err(e)) => IpcResponse::err(e.to_string()),
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
+        IpcRequest::RestoreDiskImage(req) => {
+            let dst = req.target_device.clone();
+            match tokio::task::spawn_blocking(move || haven_core::disks::restore_disk_image(&req)).await {
+                Ok(Ok(rep)) => {
+                    let _ = state.db.add_log(
+                        "info",
+                        None,
+                        &format!("Restored bare-metal image to {dst} (verified={})", rep.verified),
+                    );
+                    IpcResponse::success(rep)
+                }
+                Ok(Err(e)) => IpcResponse::err(e.to_string()),
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
+        IpcRequest::CloneDisk(req) => {
+            let src = req.source_device.clone();
+            let dst = req.target_device.clone();
+            match tokio::task::spawn_blocking(move || haven_core::disks::clone_disk(&req)).await {
+                Ok(Ok(rep)) => {
+                    let _ = state.db.add_log(
+                        "info",
+                        None,
+                        &format!("Cloned {src} -> {dst} ({} bytes, verified={})", rep.bytes_copied, rep.verified),
+                    );
+                    IpcResponse::success(rep)
+                }
+                Ok(Err(e)) => IpcResponse::err(e.to_string()),
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
+        IpcRequest::BuildRescueMedia(req) => {
+            let jobs_ref = if req.include_current_config {
+                state.db.list_jobs().ok().and_then(|jobs| {
+                    let sanitized: Vec<serde_json::Value> = jobs
+                        .into_iter()
+                        .map(|j| {
+                            serde_json::json!({
+                                "id": j.id,
+                                "name": j.name,
+                                "sources": j.sources,
+                                "backup_mode": j.backup_mode,
+                                "encryption_enabled": j.encryption_enabled,
+                            })
+                        })
+                        .collect();
+                    serde_json::to_string_pretty(&sanitized).ok()
+                })
+            } else {
+                None
+            };
+            match tokio::task::spawn_blocking(move || {
+                haven_core::disks::build_rescue_media(&req, jobs_ref.as_deref())
+            })
+            .await
+            {
+                Ok(Ok(rep)) => {
+                    let _ = state.db.add_log(
+                        "info",
+                        None,
+                        &format!("Built Haven Rescue Media at {}", rep.output_path),
+                    );
+                    IpcResponse::success(rep)
+                }
+                Ok(Err(e)) => IpcResponse::err(e.to_string()),
+                Err(e) => IpcResponse::err(e.to_string()),
+            }
+        }
         IpcRequest::Shutdown => {
             state.shutdown.notify_one();
             state.shutdown.notify_waiters();

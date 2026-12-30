@@ -1231,6 +1231,7 @@ export function JobEditorModal({
                 <TabPillGlide
                   layoutId="wizard-schedule-mode"
                   size="sm"
+                  variant="subtle"
                   fullWidth
                   activeId={job.schedule.mode}
                   onChange={setScheduleMode}

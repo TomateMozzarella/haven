@@ -5,12 +5,20 @@ import type {
   ConflictStrategy,
   DaemonStatusInfo,
   DashboardStats,
+  DiskCloneReport,
+  DiskCloneRequest,
+  DiskImageReport,
+  DiskImageRequest,
+  DiskImageRestoreRequest,
+  DiskInventory,
   DryRunBackupReport,
   DryRunRestoreReport,
   FileVersionEntry,
   ImportRepositoryRequest,
   LogEntry,
   MountedSnapshotInfo,
+  RescueMediaReport,
+  RescueMediaRequest,
   Snapshot,
   SnapshotSummary,
   StorageTarget,
@@ -141,6 +149,14 @@ export const havenApi = {
   unmountSnapshot: (mount_point: string) =>
     rawInvoke<boolean>("unmount_snapshot", { mount_point }),
   listMounts: () => rawInvoke<MountedSnapshotInfo[]>("list_mounts"),
+  listDisks: () => rawInvoke<DiskInventory>("list_disks"),
+  createDiskImage: (req: DiskImageRequest) =>
+    rawInvoke<DiskImageReport>("create_disk_image", req),
+  restoreDiskImage: (req: DiskImageRestoreRequest) =>
+    rawInvoke<DiskCloneReport>("restore_disk_image", req),
+  cloneDisk: (req: DiskCloneRequest) => rawInvoke<DiskCloneReport>("clone_disk", req),
+  buildRescueMedia: (req: RescueMediaRequest) =>
+    rawInvoke<RescueMediaReport>("build_rescue_media", req),
   setWindowTheme: async (dark: boolean) => {
     if (isTauriRuntime()) {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -349,7 +365,7 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
   switch (method) {
     case "daemon_status":
       return {
-        version: "0.5.0",
+        version: "0.6.0",
         platform: "windows-x86_64 (Preview)",
         uptime_seconds: 14820,
         memory_bytes: 11_400_000,
@@ -505,7 +521,7 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
     case "list_logs":
       return [
         { id: 3, timestamp: new Date(Date.now() - 3600_000 * 4).toISOString(), level: "info", job_id: "job-docs-nas", message: "Backup completed: 14,820 files (184 new chunks packed & encrypted)" },
-        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.5.0 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
+        { id: 2, timestamp: new Date(Date.now() - 3600_000 * 6).toISOString(), level: "info", job_id: null, message: "Haven Daemon v0.6.0 ready (IPC Named Pipe active, RAM: 10.9 MiB)" },
         { id: 1, timestamp: new Date(Date.now() - 86400_000).toISOString(), level: "info", job_id: "job-photos-usb", message: "USB volume 'HAVEN_USB' detected — auto-backup started" },
       ] as T;
     case "get_settings":
@@ -522,14 +538,14 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
       return { imported_jobs: mockJobs.length } as T;
     case "check_updates":
       return {
-        current_version: "0.5.0",
-        latest_version: "0.5.0",
+        current_version: "0.6.0",
+        latest_version: "0.6.0",
         update_available: false,
         release_url: "https://github.com/TomateMozzarella/haven/releases",
         release_notes: "You are running the latest version of Haven.",
       } as T;
     case "export_diagnostics":
-      return { generated_at: new Date().toISOString(), version: "0.5.0", mode: "preview" } as T;
+      return { generated_at: new Date().toISOString(), version: "0.6.0", mode: "preview" } as T;
     case "list_mounts":
       return [] as T;
     case "mount_snapshot": {
@@ -545,6 +561,105 @@ async function mockDaemonCall<T>(method: string, params?: unknown): Promise<T> {
     }
     case "unmount_snapshot":
       return true as T;
+    case "list_disks":
+      return {
+        is_elevated: true,
+        platform: "windows (Preview)",
+        disks: [
+          {
+            id: "\\\\.\\PhysicalDrive0",
+            model: "Samsung SSD 990 PRO 2TB",
+            serial: "S73WNX0W104821A",
+            size_bytes: 2_000_398_934_016,
+            bus_type: "NVMe",
+            partition_style: "GPT",
+            is_system_disk: true,
+            is_removable: false,
+            partitions: [
+              {
+                id: "\\\\.\\C:",
+                number: 3,
+                label: "Windows",
+                mount_point: "C:\\",
+                filesystem: "NTFS",
+                size_bytes: 1_998_000_000_000,
+                used_bytes: 642_000_000_000,
+                offset_bytes: 134_217_728,
+                is_boot: true,
+              },
+            ],
+          },
+          {
+            id: "\\\\.\\PhysicalDrive1",
+            model: "WD Elements 4TB USB",
+            serial: "WX42D93H2819",
+            size_bytes: 4_000_787_030_016,
+            bus_type: "USB",
+            partition_style: "GPT",
+            is_system_disk: false,
+            is_removable: true,
+            partitions: [
+              {
+                id: "\\\\.\\E:",
+                number: 1,
+                label: "HAVEN_USB",
+                mount_point: "E:\\",
+                filesystem: "NTFS",
+                size_bytes: 4_000_500_000_000,
+                used_bytes: 1_120_000_000_000,
+                offset_bytes: 1_048_576,
+                is_boot: false,
+              },
+            ],
+          },
+        ],
+      } as T;
+    case "create_disk_image": {
+      const req = params as DiskImageRequest;
+      return {
+        image_id: "img-preview060",
+        source_device: req.source_device,
+        destination_dir: req.destination_dir,
+        total_bytes: 64_000_000_000,
+        allocated_bytes: 28_400_000_000,
+        stored_bytes: 14_200_000_000,
+        zero_blocks_skipped: 8900,
+        chunks_written: 7100,
+        chunks_reused: 0,
+        blake3_digest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        encrypted: Boolean(req.passphrase),
+        duration_ms: 42_500,
+      } as T;
+    }
+    case "clone_disk": {
+      const req = params as DiskCloneRequest;
+      return {
+        source_device: req.source_device,
+        target_device: req.target_device,
+        bytes_copied: 128_000_000_000,
+        zero_blocks_skipped: 12_400,
+        verified: req.verify_after_clone,
+        blake3_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        duration_ms: 95_000,
+      } as T;
+    }
+    case "build_rescue_media": {
+      const req = params as RescueMediaRequest;
+      return {
+        output_path: `${req.output_dir}/Haven-Rescue`,
+        mode: req.mode,
+        files_created: [
+          `${req.output_dir}/Haven-Rescue/haven.exe`,
+          `${req.output_dir}/Haven-Rescue/README-RESCUE.txt`,
+          `${req.output_dir}/Haven-Rescue/haven-recover.ps1`,
+          `${req.output_dir}/Haven-Rescue/haven-recover.sh`,
+          `${req.output_dir}/Haven-Rescue/build-winpe-iso.ps1`,
+        ],
+        winpe_adk_detected: false,
+        iso_tool_detected: null,
+        notes: "Preview Rescue Kit generated.",
+      } as T;
+    }
     default:
       return null as T;
   }

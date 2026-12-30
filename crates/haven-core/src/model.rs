@@ -881,3 +881,139 @@ pub struct UpdateInfo {
     pub download_url: Option<String>,
     pub sha256: Option<String>,
 }
+
+/// Partition metadata for Bare-Metal Disk / Partition Imaging (v0.6.0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartitionInfo {
+    pub id: String,
+    pub number: u32,
+    pub label: String,
+    pub mount_point: Option<String>,
+    pub filesystem: String,
+    pub size_bytes: u64,
+    pub used_bytes: Option<u64>,
+    pub offset_bytes: u64,
+    pub is_boot: bool,
+}
+
+/// Physical disk inventory item (Windows CIM / Linux lsblk).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskInfo {
+    pub id: String,
+    pub model: String,
+    pub serial: String,
+    pub size_bytes: u64,
+    pub bus_type: String,
+    pub partition_style: String,
+    pub is_system_disk: bool,
+    pub is_removable: bool,
+    pub partitions: Vec<PartitionInfo>,
+}
+
+/// Disk inventory response including current OS elevation status.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskInventory {
+    pub is_elevated: bool,
+    pub platform: String,
+    pub disks: Vec<DiskInfo>,
+}
+
+/// Request to create a sparse-aware deduplicated bare-metal disk or partition image.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskImageRequest {
+    pub source_device: String,
+    pub destination_dir: String,
+    #[serde(default)]
+    pub passphrase: String,
+    #[serde(default = "default_image_compression")]
+    pub compression_level: i32,
+    #[serde(default = "default_true")]
+    pub skip_zero_blocks: bool,
+    #[serde(default = "default_true")]
+    pub use_vss: bool,
+}
+
+fn default_image_compression() -> i32 {
+    3
+}
+
+/// Report returned after creating a bare-metal disk/partition image.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskImageReport {
+    pub image_id: String,
+    pub source_device: String,
+    pub destination_dir: String,
+    pub total_bytes: u64,
+    pub allocated_bytes: u64,
+    pub stored_bytes: u64,
+    pub zero_blocks_skipped: u64,
+    pub chunks_written: u64,
+    pub chunks_reused: u64,
+    pub blake3_digest: String,
+    pub encrypted: bool,
+    pub duration_ms: u64,
+}
+
+/// Request to restore a bare-metal disk image to a target device or image file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskImageRestoreRequest {
+    pub repository_dir: String,
+    pub image_id: String,
+    pub target_device: String,
+    #[serde(default)]
+    pub passphrase: String,
+    #[serde(default)]
+    pub confirm_target_serial: String,
+}
+
+/// Request to clone one physical disk or partition directly to another.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskCloneRequest {
+    pub source_device: String,
+    pub target_device: String,
+    #[serde(default)]
+    pub confirm_target_serial: String,
+    #[serde(default = "default_true")]
+    pub verify_after_clone: bool,
+    #[serde(default = "default_true")]
+    pub skip_zero_blocks: bool,
+}
+
+/// Report returned after cloning a disk or restoring a disk image.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskCloneReport {
+    pub source_device: String,
+    pub target_device: String,
+    pub bytes_copied: u64,
+    pub zero_blocks_skipped: u64,
+    pub verified: bool,
+    pub blake3_hash: String,
+    pub duration_ms: u64,
+}
+
+/// Request to generate a bootable Rescue USB kit / WinPE / Linux ISO staging bundle.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RescueMediaRequest {
+    pub output_dir: String,
+    /// `"usb_kit"` | `"winpe_script"` | `"linux_iso"`
+    #[serde(default = "default_rescue_mode")]
+    pub mode: String,
+    #[serde(default = "default_true")]
+    pub include_current_config: bool,
+}
+
+fn default_rescue_mode() -> String {
+    "usb_kit".to_string()
+}
+
+/// Report returned after generating a Haven Rescue Media bundle / ISO.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RescueMediaReport {
+    pub output_path: String,
+    pub mode: String,
+    pub files_created: Vec<String>,
+    pub winpe_adk_detected: bool,
+    pub iso_tool_detected: Option<String>,
+    pub notes: String,
+}
+

@@ -1,6 +1,7 @@
 use haven_core::model::{
-    AppSettings, BackupJob, BackupProgress, ImportRepositoryRequest, RestoreRequest, RunStatus,
-    StorageTarget, UpdateInfo,
+    AppSettings, BackupJob, BackupProgress, DiskCloneRequest, DiskImageRequest,
+    DiskImageRestoreRequest, ImportRepositoryRequest, RescueMediaRequest, RestoreRequest,
+    RunStatus, StorageTarget, UpdateInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -115,6 +116,11 @@ pub enum IpcRequest {
         mount_point: String,
     },
     ListMounts,
+    ListDisks,
+    CreateDiskImage(DiskImageRequest),
+    RestoreDiskImage(DiskImageRestoreRequest),
+    CloneDisk(DiskCloneRequest),
+    BuildRescueMedia(RescueMediaRequest),
     SubscribeEvents,
     Shutdown,
 }

@@ -5,6 +5,22 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-30
+
+### Added
+- **Bare-Metal Disk & Partition Imaging** (`crates/haven-core/src/disks.rs`):
+  - Physical disk & partition inventory on **Windows** (CIM `Get-Disk` / `Get-Partition` / `Get-Volume`) and **Linux** (`lsblk -J`) with live elevation status detection.
+  - Sparse-aware deduplicated raw volume imaging (`create_disk_image` / `restore_disk_image`) streaming 4 MiB aligned blocks, skipping all-zero extents, deduplicating via BLAKE3, compressing with Zstandard, and optionally encrypting with **Argon2id + AES-256-GCM** (with automatic Windows VSS shadow copy support for live OS volumes).
+- **Safe 1:1 Disk Cloning** (`clone_disk`):
+  - Streams 4 MiB aligned blocks directly from source to target with optional post-clone bit-exact **BLAKE3 verification**.
+  - Built-in safety locks: refuses to overwrite the running OS/system disk and requires explicit target serial confirmation + **Hold-to-Confirm** in the UI.
+- **Bootable Rescue Media / Offline USB Builder** (`build_rescue_media`):
+  - Generates a self-contained offline recovery kit (`Haven-Rescue/`) containing the companion `haven` CLI binary, interactive WinPE (`haven-recover.ps1`) and Linux Live (`haven-recover.sh`) recovery wizards, automated Windows ADK WinPE ISO script (`build-winpe-iso.ps1`), optional direct Linux ISO creation (`xorriso`/`mkisofs`), and optional sanitized job reference export.
+- **New `Disks & Rescue` UI Tab** (`apps/haven-ui/src/components/DisksView.tsx`) and offline-capable **`haven` CLI** commands (`haven disks`, `haven image`, `haven restore-image`, `haven clone`, `haven rescue`) that work even without `havend` running in WinPE or Linux Live environments.
+
+### Changed
+- **Schedule & Maintenance Tab Pill**: Switched the schedule-mode selector inside `JobEditorModal` to the calm gray `subtle` glide pill style, matching the Target and Notifications provider tabs.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

@@ -5,6 +5,7 @@ import {
   Archive,
   BarChart3,
   CheckCircle2,
+  Disc,
   Edit3,
   ExternalLink,
   Eye,
@@ -77,9 +78,10 @@ import { ImportRepoModal } from "./components/ImportRepoModal";
 import { DryRunModal } from "./components/DryRunModal";
 import { SettingsView } from "./components/SettingsView";
 import { AnalyticsCharts } from "./components/AnalyticsCharts";
+import { DisksView } from "./components/DisksView";
 import type { MountedSnapshotInfo } from "./types";
 
-type NavTab = "overview" | "jobs" | "snapshots" | "stats" | "settings";
+type NavTab = "overview" | "jobs" | "snapshots" | "disks" | "stats" | "settings";
 
 export function App() {
   const [nav, setNav] = useState<NavTab>("overview");
@@ -494,6 +496,7 @@ export function App() {
     { id: "overview", label: t.navOverview, icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: "jobs", label: t.navJobs, icon: <HardDrive className="h-4 w-4" />, badge: jobs.length },
     { id: "snapshots", label: t.navSnapshots, icon: <Archive className="h-4 w-4" /> },
+    { id: "disks", label: t.navDisks, icon: <Disc className="h-4 w-4" /> },
     { id: "stats", label: t.navStats, icon: <BarChart3 className="h-4 w-4" /> },
     { id: "settings", label: t.navSettings, icon: <SettingsIcon className="h-4 w-4" /> },
   ];
@@ -1382,6 +1385,16 @@ export function App() {
               </section>
             </div>
             ))}
+
+          {nav === "disks" && (
+            <DisksView
+              lang={lang}
+              reducedMotion={reducedMotion}
+              onToast={(level, msg) =>
+                notify(msg, level === "success" ? "ok" : level === "error" ? "err" : "info")
+              }
+            />
+          )}
 
           {nav === "settings" && settings && (
             <SettingsView

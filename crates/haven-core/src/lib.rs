@@ -3,6 +3,7 @@ pub mod cdp;
 pub mod chunker;
 pub mod crypto;
 pub mod db;
+pub mod disks;
 pub mod engine;
 pub mod error;
 pub mod filter;

@@ -79,16 +79,16 @@ Delivers **all Category A daily-driver priorities** and resolves every gap surfa
 
 ---
 
-## v0.5.0 — Continuous Data Protection *(Current Release — Category C1)*
+## v0.5.0 — Continuous Data Protection *(Released)*
 - [x] **CDP / Nonstop Backup**: Real-time recursive filesystem watcher (`notify` crate — Windows `ReadDirectoryChangesW` & Linux `inotify`) managed directly by `havend`
 - [x] Coalescing `CdpDebouncer` (`15–300s` quiet window + max-wait cap) triggering automatic deduplicated micro-snapshots with zero idle polling overhead
 
 ---
 
-## v0.6.0 — Bare-Metal Imaging, Cloning & Rescue Media *(Planned — Category C2)*
-- [ ] **Full Disk & Partition Imaging**: Sector-level raw volume backups (`\\.\GLOBALROOT\Device\HarddiskVolumeShadowCopyN` on Windows / block & LVM snapshots on Linux) streamed through FastCDC deduplication
-- [ ] **Disk Cloning**: Direct partition/disk resize & clone workflow with GPT/MBR verification
-- [ ] **Bootable Rescue USB Builder**: Minimal WinPE / Linux recovery ISO & USB creator capable of unlocking Haven repositories offline
+## v0.6.0 — Bare-Metal Imaging, Cloning & Rescue Media *(Current Release — Category C2)*
+- [x] **Full Disk & Partition Imaging**: Sparse-aware 4 MiB aligned raw volume capture (`crates/haven-core/src/disks.rs`, Windows VSS live volume support + Linux block devices) with BLAKE3 deduplication, Zstd compression, optional AES-256-GCM encryption, and bit-exact image restore
+- [x] **Safe Disk Cloning**: 1:1 disk/partition cloning with OS system-disk lock, target serial confirmation, **Hold-to-Confirm**, and optional post-clone BLAKE3 verification
+- [x] **Bootable Rescue USB / ISO Builder**: Self-contained offline recovery kit (`Haven-Rescue/`) with offline-capable `haven` CLI (`disks`, `image`, `restore-image`, `clone`, `rescue`), interactive WinPE & Linux Live scripts, Windows ADK WinPE ISO script, and direct Linux ISO packaging
 
 ---
 
