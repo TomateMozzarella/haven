@@ -242,7 +242,10 @@ export function App() {
           });
           setBtnStates((prev) => ({ ...prev, [fin.job_id]: "done" }));
           setTimeout(() => setBtnStates((prev) => ({ ...prev, [fin.job_id]: "idle" })), 2600);
-          notify(`${fin.job_name}: ${fin.message}`, fin.status === "failed" ? "err" : "ok");
+          notify(
+            `${fin.job_name}: ${fin.message}`,
+            fin.status === "success" ? "ok" : fin.status === "cancelled" ? "info" : "err"
+          );
           refreshAll();
         } else if (evt.event === "update_available") {
           setUpdateInfo(evt.payload as UpdateInfo);
@@ -1084,6 +1087,20 @@ export function App() {
                                       ? "Keine Sicherungen im Repository gefunden"
                                       : "No backups found in repository",
                                     "info"
+                                  );
+                                } else if (!r.ok && r.owned_snapshots_checked === 0) {
+                                  notify(
+                                    lang === "de"
+                                      ? "Keine eigenen Sicherungen für diesen Auftrag im Repository"
+                                      : "No snapshots owned by this job in repository",
+                                    "err"
+                                  );
+                                } else if (!r.ok && r.owned_complete_snapshots === 0 && (r.partial_snapshots?.length ?? 0) > 0) {
+                                  notify(
+                                    lang === "de"
+                                      ? `Nur unvollständige Sicherungen vorhanden (${r.partial_snapshots?.length} Teilsicherung)`
+                                      : `Only partial snapshots present (${r.partial_snapshots?.length} incomplete)`,
+                                    "err"
                                   );
                                 } else {
                                   notify(

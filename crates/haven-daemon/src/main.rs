@@ -647,8 +647,11 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
             IpcResponse::success(serde_json::json!({ "pong": true, "version": APP_VERSION }))
         }
         IpcRequest::DaemonStatus => IpcResponse::success(state.status_info()),
-        IpcRequest::ListJobs => match state.db.list_jobs() {
-            Ok(jobs) => {
+        IpcRequest::ListJobs => match state.db.list_jobs_resilient() {
+            Ok((jobs, row_errors)) => {
+                for err in row_errors {
+                    warn!(error = %err, "Skipping corrupt job row in ListJobs");
+                }
                 let redacted: Vec<_> = jobs.iter().map(secrets::redact_job).collect();
                 IpcResponse::success(redacted)
             }
@@ -689,6 +692,7 @@ async fn handle_request(state: Arc<DaemonState>, req: IpcRequest) -> IpcResponse
                 Ok(snaps) => {
                     let mut job = BackupJob::new(import_req.name, vec![], import_req.target);
                     job.enabled = false;
+                    job.read_only = true;
                     job.encryption_enabled = import_req.encryption_enabled;
                     job.cipher = import_req.cipher;
                     job.passphrase = import_req.passphrase;
@@ -1273,6 +1277,12 @@ async fn main() -> Result<()> {
 
     let db = HavenDb::open(&db_path)?;
     let state = DaemonState::new(db);
+
+    // K07: Acquire the exclusive IPC listener BEFORE cleaning orphaned mount directories
+    // so a second daemon instance can never remove active mounts of the running instance.
+    let listener = bind_listener()?;
+    info!("Haven IPC listener ready");
+
     // S11: Clean up any orphaned temporary decrypted mount staging directories left after a crash.
     match state.mounts.cleanup_orphaned_mounts() {
         Ok(n) if n > 0 => {
@@ -1296,6 +1306,7 @@ async fn main() -> Result<()> {
         let sched_state = Arc::clone(&state);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(30));
+            let mut logged_row_errors: HashSet<String> = HashSet::new();
             loop {
                 ticker.tick().await;
                 let on_battery = scheduler::is_on_battery();
@@ -1304,16 +1315,32 @@ async fn main() -> Result<()> {
                 let now_local = chrono::Local::now();
                 match sched_state.db.list_jobs_resilient() {
                     Ok((jobs, row_errors)) => {
-                        for err in row_errors {
+                        let current_errors: HashSet<String> = row_errors.into_iter().collect();
+                        for err in current_errors.difference(&logged_row_errors) {
                             warn!(error = %err, "Skipping corrupt job row during scheduler tick");
-                            let _ = sched_state.db.add_log("error", None, &err);
+                            let _ = sched_state.db.add_log("error", None, err);
                         }
+                        logged_row_errors = current_errors;
                         for job in jobs {
                             if on_battery && job.performance.pause_on_battery {
                                 continue;
                             }
                             if metered && job.performance.pause_on_metered {
                                 continue;
+                            }
+                            // K05: Drain pending CDP reruns deferred by battery/metered or an active run.
+                            if job.enabled && job.backup_mode == BackupMode::Cdp {
+                                let has_pending = sched_state
+                                    .cdp_pending_rerun
+                                    .lock()
+                                    .unwrap()
+                                    .contains(&job.id);
+                                if has_pending
+                                    && sched_state.spawn_backup_ex(job.id.clone(), false).is_ok()
+                                {
+                                    sched_state.cdp_pending_rerun.lock().unwrap().remove(&job.id);
+                                    continue;
+                                }
                             }
                             // Edge-triggered USB connect detection: only false -> true triggers (H37, S10).
                             let usb_just_connected = if let StorageTarget::Local {
@@ -1426,9 +1453,6 @@ async fn main() -> Result<()> {
             }
         });
     }
-
-    let listener = bind_listener()?;
-    info!("Haven IPC listener ready");
 
     loop {
         tokio::select! {

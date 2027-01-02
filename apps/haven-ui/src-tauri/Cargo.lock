@@ -2124,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "haven-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",
@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "haven-ipc"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "haven-core",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "haven-ui"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "haven-core",
  "haven-ipc",

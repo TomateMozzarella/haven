@@ -320,12 +320,13 @@ export function DisksView({
 
       {/* SUB-TAB 1: BARE-METAL DISK & PARTITION IMAGING */}
       {subTab === "imaging" && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left: Physical Disks & Partitions Explorer */}
-          <div className="space-y-3 lg:col-span-7">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              {isDe ? "Erkannte Laufwerke & Partitionen" : "Detected Disks & Partitions"}
-            </h2>
+        <div className="space-y-3">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            {isDe ? "Erkannte Laufwerke & Partitionen" : "Detected Disks & Partitions"}
+          </h2>
+          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+            {/* Left: Physical Disks & Partitions Explorer */}
+            <div className="space-y-3 lg:col-span-7">
             {!inventory || inventory.disks.length === 0 ? (
               <div className="glass-card rounded-2xl p-6 text-center text-sm text-slate-500 dark:text-slate-400">
                 {loading
@@ -576,12 +577,13 @@ export function DisksView({
               )}
             </div>
           </div>
+          </div>
         </div>
       )}
 
       {/* SUB-TAB 2: RESTORE BARE-METAL IMAGE (H39) */}
       {subTab === "restore" && (
-        <div className="glass-card rounded-2xl p-6 max-w-3xl space-y-5">
+        <div className="glass-card rounded-2xl p-6 space-y-5">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
               <Disc className="h-5 w-5" />
@@ -730,7 +732,7 @@ export function DisksView({
 
       {/* SUB-TAB 3: SAFE DISK CLONING */}
       {subTab === "cloning" && (
-        <div className="glass-card rounded-2xl p-6 max-w-3xl space-y-5">
+        <div className="glass-card rounded-2xl p-6 space-y-5">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
               <Copy className="h-5 w-5" />
@@ -859,7 +861,7 @@ export function DisksView({
 
       {/* SUB-TAB 4: OFFLINE RESCUE MEDIA BUILDER */}
       {subTab === "rescue" && (
-        <div className="glass-card rounded-2xl p-6 max-w-3xl space-y-5">
+        <div className="glass-card rounded-2xl p-6 space-y-5">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
               <Usb className="h-5 w-5" />

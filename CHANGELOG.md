@@ -5,6 +5,33 @@ All notable changes to **Haven** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2027-01-02
+
+Remediation release for the third external audit of v0.8.0 (`N01`–`N12` reproduced findings and static findings `K01`–`K03`, `K05`–`K08`) plus Disks & Rescue UI layout fixes. The reviewer's `audit08.rs` (29 tests: 26 cross-platform + 3 Windows-only) and `schedule08.rs` (3 tests) suites are included unmodified alongside `audit07.rs` (24), `review.rs` (13), and `hardening.rs` (25).
+
+### Data Safety (P0)
+- **Non-destructive 3-2-1 replication (N01)**: Replication no longer overwrites existing packfiles on the replica. Existing healthy chunks on the replica are left untouched; missing or corrupt chunks are cryptographically verified from primary and written into new immutable packs on the replica.
+- **Universal chunk verification before reuse (N02)**: Both fast-skip cache hits and the chunking loop now cryptographically verify existing chunks before reuse across all backup modes (`IncrementalForever`, `Incremental`, `Differential`, `Full`, `Cdp`), automatically healing corrupt blocks from source.
+- **Transient read-error abort & partial/damaged preservation (N03, N04)**: `prune_repository` aborts immediately with 0 deletions on transient I/O or storage read errors (such as a temporarily locked packfile) and preserves partial or damaged snapshots with recoverable files instead of expiring them; aborts with an error if no complete readable snapshot exists.
+- **Persistent inventory ledger & reclaimable-only GC (N05)**: Added `repo_inventory.json` tracking committed snapshots and explicit deletion tombstones. `prune_repository` aborts if any expected snapshot manifest is missing from storage listing, and only reclaims packs/loose chunks explicitly dereferenced by deleted snapshots (never deleting unexplained packs or legacy image blocks when metadata is temporarily unavailable).
+- **Read-only imported disaster-recovery views (N06)**: Added persistent `BackupJob.read_only`, set automatically on `ImportRepository`, and enforced in both `prune_repository` and `delete_snapshot`.
+
+### Integrity, Scheduling & Diagnostics (P1/P2)
+- **Unified manifest validation (N07)**: `load_snapshot` and `load_manifest_inventory` validate key-to-ID match, non-empty IDs, `total_files`, `total_bytes`, and duplicate snapshot IDs.
+- **Job-scoped verify completeness & UI status (N08)**: `VerifyReport` now reports `owned_snapshots_checked`, `owned_complete_snapshots`, and `partial_snapshots`; `ok` requires at least one complete readable snapshot owned by the job. Fixed `job_finished` toast styling so `warning` and `cancelled` no longer use the success style.
+- **Append-Only policy propagation to replica (N09)**: Replicating an `append_only` job propagates `repo_policy.json` (`append_only: true`) to the replica without downgrading stricter policies.
+- **Scheduler backoff on Warning and Cancelled (N10)**: Overdue jobs now back off for 5 minutes after `Failed`/`Warning` and 30 minutes after `Cancelled`.
+- **Dry-run authentication errors (N11)**: `dry_run_backup` now propagates wrong-passphrase and repository-open errors instead of returning an unconditional preview.
+- **Controlled orphan-index quarantine after recovery (N12)**: When all snapshots are verified readable via live healed packs, `prune_repository` safely quarantines superseded `.idx` files under `quarantine/index/` instead of permanently blocking maintenance.
+
+### Static Hardening & UI
+- **Locking, repack completeness & daemon resilience (K01–K03, K05–K08)**: `RepoLockGuard` tracks lease renewal loss (`check_lease()`); `WebDavBackend` implements conditional `put_if_absent` (`If-None-Match: *`); replica `repo.json` uses `put_if_absent`; verify re-checks exclusive locks at completion; repack read-back checks `pack_id` and full hash-set completeness against the plan; SFTP identity includes `host_key_fingerprint` and SMTP/Gotify secret inheritance checks server/user identity; scheduler drains pending CDP reruns and deduplicates corrupt row logs; `ListJobs` uses `list_jobs_resilient()`; daemon binds exclusive IPC listener before cleaning orphaned mounts; live-file retry checks full file identity (`inode`, `ctime`, `ctime_nsec`).
+- **Disks & Rescue UI fixes**: Aligned the **Create Bare-Metal Image** card vertically with the top disk card in **Disk Imaging**, and removed the narrow `max-w-3xl` cap so **Restore Image**, **Disk Cloning**, and **Rescue Media** span the full content width.
+
+### Known Open Items
+- `K04`: Signed release update metadata and explicit Windows Named Pipe DACL remain planned for v1.0.0.
+- Live testing against real cloud providers, physical disks, Windows VSS, WinPE boot, and interactive GUI workflows was not performed in this environment.
+
 ## [0.8.0] - 2026-12-30
 
 Remediation release for the second external review of v0.7.0 (R01–R16 reproduced, S01–S14 static). The reviewer's `audit07.rs` suite (23 tests on Linux, plus one Windows-only test) is included unmodified together with its fixture, next to `review.rs` (13) and `hardening.rs`.

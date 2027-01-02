@@ -91,6 +91,31 @@ impl StorageBackend for WebDavBackend {
         Ok(())
     }
 
+    async fn put_if_absent(&self, key: &str, data: Vec<u8>) -> Result<bool> {
+        self.ensure_parent_dirs(key).await?;
+        let url = self.key_url(key)?;
+        let resp = self
+            .apply_auth(
+                self.client
+                    .put(&url)
+                    .header("If-None-Match", "*")
+                    .body(data),
+            )
+            .send()
+            .await
+            .map_err(|e| HavenError::Storage(format!("WebDAV conditional PUT failed: {e}")))?;
+        let status = resp.status();
+        if status.is_success() {
+            Ok(true)
+        } else if status.as_u16() == 412 {
+            Ok(false)
+        } else {
+            Err(HavenError::Storage(format!(
+                "WebDAV conditional PUT '{key}' failed ({status})"
+            )))
+        }
+    }
+
     async fn get(&self, key: &str) -> Result<Vec<u8>> {
         let url = self.key_url(key)?;
         let resp = self

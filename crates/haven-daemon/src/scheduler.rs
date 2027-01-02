@@ -43,13 +43,21 @@ pub fn is_job_due_at<Tz: TimeZone>(
         return true;
     }
 
-    // Back off briefly after a failed run so the 30s tick loop does not thrash failing jobs.
-    if job.last_status == Some(RunStatus::Failed)
-        && job
-            .last_run_at
-            .is_some_and(|l| now_utc - l < Duration::minutes(5))
-    {
-        return false;
+    // Back off after Failed, Warning, or Cancelled runs so the 30s tick loop never thrashes
+    // overdue jobs (H36, N10). Cancelled runs back off longer so user cancellation is respected.
+    if let Some(last_run) = job.last_run_at {
+        let elapsed = now_utc - last_run;
+        match job.last_status {
+            Some(RunStatus::Failed) | Some(RunStatus::Warning)
+                if elapsed < Duration::minutes(5) =>
+            {
+                return false;
+            }
+            Some(RunStatus::Cancelled) if elapsed < Duration::minutes(30) => {
+                return false;
+            }
+            _ => {}
+        }
     }
 
     let tz = now_local.timezone();

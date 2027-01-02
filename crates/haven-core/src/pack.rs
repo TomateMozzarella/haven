@@ -55,6 +55,7 @@ pub struct ChunkStore {
     pub locations: HashMap<String, ChunkLocation>,
     pub packs: HashMap<String, PackIndex>,
     pub missing_packs: Vec<String>,
+    pub orphaned_indices: Vec<PackIndex>,
     pub corrupt_indices: Vec<String>,
     /// Additional known copies of a chunk (e.g. a healed duplicate next to a corrupt pack).
     alternates: HashMap<String, Vec<ChunkLocation>>,
@@ -67,6 +68,7 @@ impl ChunkStore {
             locations: HashMap::new(),
             packs: HashMap::new(),
             missing_packs: Vec::new(),
+            orphaned_indices: Vec::new(),
             corrupt_indices: Vec::new(),
             alternates: HashMap::new(),
             pack_cache: VecDeque::with_capacity(PACK_CACHE_CAPACITY),
@@ -123,7 +125,8 @@ impl ChunkStore {
             };
             if !live_packs.contains(&index.pack_id) {
                 // Do NOT register chunks from an index whose backing `.pack` file is missing (H08).
-                store.missing_packs.push(index.pack_id);
+                store.missing_packs.push(index.pack_id.clone());
+                store.orphaned_indices.push(index);
                 continue;
             }
             store.register_index(index);

@@ -399,15 +399,22 @@ pub fn targets_same_identity(a: &StorageTarget, b: &StorageTarget) -> bool {
                 host: h1,
                 port: p1,
                 username: u1,
+                host_key_fingerprint: fp1,
                 ..
             },
             StorageTarget::Sftp {
                 host: h2,
                 port: p2,
                 username: u2,
+                host_key_fingerprint: fp2,
                 ..
             },
-        ) => h1.trim().eq_ignore_ascii_case(h2.trim()) && p1 == p2 && u1.trim() == u2.trim(),
+        ) => {
+            h1.trim().eq_ignore_ascii_case(h2.trim())
+                && p1 == p2
+                && u1.trim() == u2.trim()
+                && fp1 == fp2
+        }
         (
             StorageTarget::S3 {
                 endpoint: e1,
@@ -440,7 +447,7 @@ pub fn targets_same_identity(a: &StorageTarget, b: &StorageTarget) -> bool {
                 username: n2,
                 ..
             },
-        ) => u1.trim().eq_ignore_ascii_case(u2.trim()) && n1 == n2,
+        ) => u1.trim() == u2.trim() && n1 == n2,
         (
             StorageTarget::Rclone {
                 remote: r1,
@@ -574,16 +581,36 @@ pub fn merge_redacted_job(incoming: &BackupJob, existing: Option<&BackupJob>) ->
     out
 }
 
-/// Restore sentinel-redacted secrets in incoming settings from existing persisted settings.
+/// Restore sentinel-redacted secrets in incoming settings from existing persisted settings,
+/// ONLY when the corresponding server/user identity still matches (K03).
 pub fn merge_redacted_settings(
     incoming: &AppSettings,
     existing: Option<&AppSettings>,
 ) -> AppSettings {
     let mut out = incoming.clone();
     if let Some(ex) = existing {
-        merge_opt(&mut out.smtp.password, ex.smtp.password.as_deref());
-        merge_opt(&mut out.gotify_token, ex.gotify_token.as_deref());
+        let same_smtp = out.smtp.host.trim().eq_ignore_ascii_case(ex.smtp.host.trim())
+            && out.smtp.port == ex.smtp.port
+            && out.smtp.username == ex.smtp.username;
+        if same_smtp {
+            merge_opt(&mut out.smtp.password, ex.smtp.password.as_deref());
+        } else {
+            clear_sentinel_opt(&mut out.smtp.password);
+        }
+
+        let same_gotify = out.gotify_url.as_deref().map(str::trim)
+            == ex.gotify_url.as_deref().map(str::trim);
+        if same_gotify {
+            merge_opt(&mut out.gotify_token, ex.gotify_token.as_deref());
+        } else {
+            clear_sentinel_opt(&mut out.gotify_token);
+        }
+
         merge_opt(&mut out.webhook_url, ex.webhook_url.as_deref());
+    } else {
+        clear_sentinel_opt(&mut out.smtp.password);
+        clear_sentinel_opt(&mut out.gotify_token);
+        clear_sentinel_opt(&mut out.webhook_url);
     }
     out
 }

@@ -25,7 +25,7 @@ use crate::model::{
     PruneReport, RestoreRequest, RetentionPolicy, Snapshot, SnapshotSummary, StorageTarget,
     SymlinkPolicy, VerifyReport,
 };
-use crate::pack::{pack_data_key, pack_index_key, ChunkLocation, ChunkStore, PackWriter};
+use crate::pack::{pack_data_key, pack_index_key, ChunkStore, PackWriter};
 use crate::storage::{create_backend, StorageBackend};
 use crate::vss::VssGuard;
 
@@ -89,15 +89,26 @@ async fn ensure_no_exclusive_lock_read_only(backend: &dyn StorageBackend) -> Res
     Ok(())
 }
 
-/// Atomic cross-process repository lock guard with renewable lease heartbeat and explicit release (S01).
+/// Atomic cross-process repository lock guard with renewable lease heartbeat and explicit release (S01, K01).
 struct RepoLockGuard {
     backend: Arc<dyn StorageBackend>,
     key: String,
     released: Arc<AtomicBool>,
+    lease_lost: Arc<AtomicBool>,
     heartbeat: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl RepoLockGuard {
+    fn check_lease(&self) -> Result<()> {
+        if self.lease_lost.load(Ordering::SeqCst) {
+            return Err(HavenError::RepositoryError(format!(
+                "Repository lock lease '{}' was lost during operation; aborting to prevent concurrent corruption",
+                self.key
+            )));
+        }
+        Ok(())
+    }
+
     async fn acquire(backend: Arc<dyn StorageBackend>, exclusive: bool) -> Result<Self> {
         let acquire_payload = serde_json::to_vec(&RepoLockInfo {
             kind: "acquire".into(),
@@ -181,9 +192,11 @@ impl RepoLockGuard {
         let (key, info) = result?;
 
         let released = Arc::new(AtomicBool::new(false));
+        let lease_lost = Arc::new(AtomicBool::new(false));
         let hb_backend = Arc::clone(&backend);
         let hb_key = key.clone();
         let hb_released = Arc::clone(&released);
+        let hb_lease_lost = Arc::clone(&lease_lost);
         let heartbeat = tokio::spawn(async move {
             let mut info = info;
             let mut interval = tokio::time::interval(Duration::from_secs(LOCK_RENEW_INTERVAL_SECS));
@@ -194,8 +207,18 @@ impl RepoLockGuard {
                     break;
                 }
                 info.updated_at = Some(Utc::now());
-                if let Ok(raw) = serde_json::to_vec(&info) {
-                    let _ = hb_backend.put(&hb_key, raw).await;
+                match serde_json::to_vec(&info) {
+                    Ok(raw) => {
+                        if let Err(e) = hb_backend.put(&hb_key, raw).await {
+                            warn!(lock = %hb_key, error = %e, "Repository lock lease renewal failed");
+                            hb_lease_lost.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        hb_lease_lost.store(true, Ordering::SeqCst);
+                        break;
+                    }
                 }
             }
         });
@@ -204,6 +227,7 @@ impl RepoLockGuard {
             backend,
             key,
             released,
+            lease_lost,
             heartbeat: Some(heartbeat),
         })
     }
@@ -982,7 +1006,6 @@ async fn run_backup_locked(
 
     let comp_level = job.performance.compression_level;
     let adaptive_comp = job.performance.adaptive_compression;
-    let verify_before_reuse = effective_mode == BackupMode::Full;
     let use_fast_skip =
         effective_mode != BackupMode::Full && !job.performance.strict_content_verify;
 
@@ -1011,57 +1034,86 @@ async fn run_backup_locked(
         if use_fast_skip {
             if let Some(cache) = ctx.file_cache {
                 if let Some(cached) = cache.get(&item.rel_path) {
-                    let all_present = cached
-                        .chunks
-                        .iter()
-                        .all(|h| chunk_store.contains(h) || seen_this_run.contains(h));
-                    if all_present
-                        && can_fast_skip(
-                            cached,
-                            item.size,
-                            item.modified_unix,
-                            item.modified_nsec,
-                            item.inode,
-                            item.ctime_unix,
-                            item.ctime_nsec,
-                            &item.source_root,
-                        )
-                    {
-                        reused_chunks = reused_chunks.saturating_add(cached.chunks.len() as u64);
-                        bytes_done = bytes_done.saturating_add(item.size);
-                        actual_total_bytes = actual_total_bytes.saturating_add(item.size);
-                        files_done += 1;
-                        entries.push(FileEntry {
-                            path: item.rel_path.clone(),
-                            is_dir: false,
-                            size: item.size,
-                            modified_unix: item.modified_unix,
-                            modified_nsec: item.modified_nsec,
-                            inode: item.inode,
-                            ctime_unix: item.ctime_unix,
-                            ctime_nsec: item.ctime_nsec,
-                            permissions: item.permissions,
-                            chunks: cached.chunks.clone(),
-                            file_hash: Some(cached.file_hash.clone()),
-                            symlink_target: None,
-                        });
-                        if let Some(ref cb) = on_progress {
-                            emit_progress(
-                                cb,
-                                &job.id,
-                                &run_id,
-                                "fast_skip",
-                                item.rel_path,
-                                files_done,
-                                files_total,
-                                bytes_done,
-                                scan_bytes,
-                                pack_writer.bytes_uploaded,
-                                started,
-                                control.is_paused(),
-                            );
+                    if can_fast_skip(
+                        cached,
+                        item.size,
+                        item.modified_unix,
+                        item.modified_nsec,
+                        item.inode,
+                        item.ctime_unix,
+                        item.ctime_nsec,
+                        &item.source_root,
+                    ) {
+                        // N02: Verify that every cached chunk is not only indexed, but actually
+                        // readable & cryptographically valid in storage before fast-skipping!
+                        // If any chunk is corrupt, drop it from `chunk_store` and fall through to
+                        // read the source file so fresh bytes heal the repository.
+                        let mut all_valid = true;
+                        for h in &cached.chunks {
+                            if seen_this_run.contains(h) || verified_existing.contains(h) {
+                                continue;
+                            }
+                            if !chunk_store.contains(h) {
+                                all_valid = false;
+                                break;
+                            }
+                            match read_and_verify_chunk(
+                                backend,
+                                &mut chunk_store,
+                                master_key.as_ref(),
+                                h,
+                            )
+                            .await
+                            {
+                                Ok(_) => {
+                                    verified_existing.insert(h.clone());
+                                }
+                                Err(e) => {
+                                    warn!(chunk = %h, error = %e, "Fast-skip chunk failed verification; falling back to source read to heal");
+                                    chunk_store.locations.remove(h);
+                                    all_valid = false;
+                                    break;
+                                }
+                            }
                         }
-                        continue;
+                        if all_valid {
+                            reused_chunks =
+                                reused_chunks.saturating_add(cached.chunks.len() as u64);
+                            bytes_done = bytes_done.saturating_add(item.size);
+                            actual_total_bytes = actual_total_bytes.saturating_add(item.size);
+                            files_done += 1;
+                            entries.push(FileEntry {
+                                path: item.rel_path.clone(),
+                                is_dir: false,
+                                size: item.size,
+                                modified_unix: item.modified_unix,
+                                modified_nsec: item.modified_nsec,
+                                inode: item.inode,
+                                ctime_unix: item.ctime_unix,
+                                ctime_nsec: item.ctime_nsec,
+                                permissions: item.permissions,
+                                chunks: cached.chunks.clone(),
+                                file_hash: Some(cached.file_hash.clone()),
+                                symlink_target: None,
+                            });
+                            if let Some(ref cb) = on_progress {
+                                emit_progress(
+                                    cb,
+                                    &job.id,
+                                    &run_id,
+                                    "fast_skip",
+                                    item.rel_path,
+                                    files_done,
+                                    files_total,
+                                    bytes_done,
+                                    scan_bytes,
+                                    pack_writer.bytes_uploaded,
+                                    started,
+                                    control.is_paused(),
+                                );
+                            }
+                            continue;
+                        }
                     }
                 }
             }
@@ -1098,8 +1150,9 @@ async fn run_backup_locked(
                     break;
                 }
 
-                // R05 & R08: On Full backup (or legacy loose chunks), cryptographically verify existing
-                // chunks BEFORE reusing them; if corrupt, drop from `chunk_store` so fresh source bytes heal it!
+                // R05, R08, N02: Cryptographically verify existing chunks BEFORE reusing them
+                // in ALL backup modes (Full, Incremental, Differential, IncrementalForever, CDP);
+                // if corrupt, drop from `chunk_store` so fresh source bytes heal the repository!
                 let mut known_hashes: HashSet<String> = HashSet::new();
                 for raw in &raw_batch {
                     let h = blake3::hash(raw).to_hex().to_string();
@@ -1108,20 +1161,15 @@ async fn run_backup_locked(
                         continue;
                     }
                     if chunk_store.contains(&h) {
-                        let is_loose = matches!(chunk_store.get_location(&h), Some(ChunkLocation::Loose(_)));
-                        if verify_before_reuse || is_loose {
-                            match read_and_verify_chunk(backend, &mut chunk_store, master_key.as_ref(), &h).await {
-                                Ok(_) => {
-                                    verified_existing.insert(h.clone());
-                                    known_hashes.insert(h);
-                                }
-                                Err(e) => {
-                                    warn!(chunk = %h, error = %e, "Existing chunk failed verification; rewriting fresh copy from source");
-                                    chunk_store.locations.remove(&h);
-                                }
+                        match read_and_verify_chunk(backend, &mut chunk_store, master_key.as_ref(), &h).await {
+                            Ok(_) => {
+                                verified_existing.insert(h.clone());
+                                known_hashes.insert(h);
                             }
-                        } else {
-                            known_hashes.insert(h);
+                            Err(e) => {
+                                warn!(chunk = %h, error = %e, "Existing chunk failed verification; rewriting fresh copy from source");
+                                chunk_store.locations.remove(&h);
+                            }
                         }
                     }
                 }
@@ -1193,7 +1241,10 @@ async fn run_backup_locked(
                         let (a_ino, a_ct, a_ct_nsec) = meta_file_identity(&abs_path, &after_meta);
                         let changed = after_meta.len() != actual_len
                             || am != item.modified_unix
-                            || an != item.modified_nsec;
+                            || an != item.modified_nsec
+                            || a_ino != item.inode
+                            || a_ct != item.ctime_unix
+                            || a_ct_nsec != item.ctime_nsec;
                         if changed {
                             if read_try == 0 {
                                 continue;
@@ -1332,15 +1383,16 @@ async fn run_backup_locked(
     };
 
     // 3-2-1 Replication runs BEFORE serializing the primary manifest so `snapshot.replicated`
-    // persisted to primary storage accurately reflects whether all replica data + manifest succeeded (H11, R06).
+    // persisted to primary storage accurately reflects whether all replica data + manifest succeeded (H11, R06, N01, N09).
     control.check_point().await?;
     if let Some(ref replica_target) = job.replication_target {
         let rep_ok = replicate_snapshot(
             backend,
             replica_target,
             master_key.as_ref(),
-            &chunk_store,
+            &mut chunk_store,
             &mut snapshot,
+            job.append_only,
             &control,
         )
         .await;
@@ -1363,6 +1415,7 @@ async fn run_backup_locked(
     backend
         .put(&snapshot_storage_key(&snapshot.id), manifest_payload)
         .await?;
+    let _ = record_committed_snapshot(backend, &snapshot.id).await;
 
     if let Some(ref post) = job.hooks.post_backup_cmd {
         if !post.trim().is_empty() {
@@ -1405,8 +1458,9 @@ async fn replicate_snapshot(
     primary: &dyn StorageBackend,
     replica_target: &StorageTarget,
     master_key: Option<&MasterKey>,
-    chunk_store: &ChunkStore,
+    chunk_store: &mut ChunkStore,
     snapshot: &mut Snapshot,
+    append_only: bool,
     control: &Arc<RunControl>,
 ) -> Result<bool> {
     let replica = create_backend(replica_target)?;
@@ -1418,6 +1472,7 @@ async fn replicate_snapshot(
         master_key,
         chunk_store,
         snapshot,
+        append_only,
         control,
     )
     .await;
@@ -1425,39 +1480,16 @@ async fn replicate_snapshot(
     res
 }
 
-async fn sync_verified_object(
-    primary: &dyn StorageBackend,
-    replica: &dyn StorageBackend,
-    key: &str,
-) -> Result<()> {
-    let primary_bytes = primary.get(key).await?;
-    let primary_digest = blake3::hash(&primary_bytes);
-    if replica.exists(key).await? {
-        if let Ok(existing) = replica.get(key).await {
-            if blake3::hash(&existing) == primary_digest {
-                return Ok(());
-            }
-        }
-    }
-    replica.put(key, primary_bytes).await?;
-    let verify_bytes = replica.get(key).await?;
-    if blake3::hash(&verify_bytes) != primary_digest {
-        return Err(HavenError::IntegrityFailed(format!(
-            "Replica read-back digest mismatch for '{key}'"
-        )));
-    }
-    Ok(())
-}
-
 async fn replicate_snapshot_locked(
     primary: &dyn StorageBackend,
     replica: &dyn StorageBackend,
     master_key: Option<&MasterKey>,
-    chunk_store: &ChunkStore,
+    primary_store: &mut ChunkStore,
     snapshot: &mut Snapshot,
+    append_only: bool,
     control: &Arc<RunControl>,
 ) -> Result<bool> {
-    // Validate replica repo header identity before writing any object (H11).
+    // Validate replica repo header identity before writing any object (H11, K01).
     let primary_has_hdr = primary.exists(REPO_HEADER_KEY).await?;
     let replica_has_hdr = replica.exists(REPO_HEADER_KEY).await?;
     if primary_has_hdr {
@@ -1476,7 +1508,14 @@ async fn replicate_snapshot_locked(
                     "Replica is non-empty and missing repo.json".into(),
                 ));
             }
-            replica.put(REPO_HEADER_KEY, p_hdr).await?;
+            if !replica.put_if_absent(REPO_HEADER_KEY, p_hdr.clone()).await? {
+                let r_hdr = replica.get(REPO_HEADER_KEY).await?;
+                if p_hdr != r_hdr {
+                    return Err(HavenError::RepositoryError(
+                        "Replica repo.json race: existing header does not match primary".into(),
+                    ));
+                }
+            }
         }
     } else if replica_has_hdr {
         return Err(HavenError::RepositoryError(
@@ -1484,39 +1523,70 @@ async fn replicate_snapshot_locked(
         ));
     }
 
-    let mut needed_packs: HashSet<String> = HashSet::new();
-    let mut needed_loose: HashSet<String> = HashSet::new();
+    // N09: Propagate Append-Only protection from primary to replica (never downgrading a stricter replica).
+    let primary_append_only = if append_only {
+        true
+    } else if primary.exists(REPO_POLICY_KEY).await? {
+        primary
+            .get(REPO_POLICY_KEY)
+            .await
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<RepoPolicy>(&raw).ok())
+            .map(|p| p.append_only)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    if primary_append_only {
+        let policy = RepoPolicy { append_only: true };
+        replica
+            .put(REPO_POLICY_KEY, serde_json::to_vec_pretty(&policy)?)
+            .await?;
+    }
+
+    // N01: NEVER overwrite an existing packfile on the replica!
+    // Load the replica's current ChunkStore, check each chunk referenced by `snapshot`:
+    // - If the replica ALREADY has a cryptographically valid copy of `h`, leave existing replica packs untouched.
+    // - Otherwise, read and cryptographically verify `h` from primary (decrypt + decompress + BLAKE3) and
+    //   write it into a brand-new immutable packfile on the replica via `PackWriter`.
+    //   If primary cannot supply a valid chunk, abort WITHOUT touching any existing replica data!
+    let mut replica_store = ChunkStore::load(replica, master_key).await?;
+    let mut needed_chunks: Vec<String> = Vec::new();
+    let mut seen_needed: HashSet<String> = HashSet::new();
     for f in &snapshot.files {
         for h in &f.chunks {
-            match chunk_store.get_location(h) {
-                Some(ChunkLocation::Packed { pack_id, .. }) => {
-                    needed_packs.insert(pack_id.clone());
-                }
-                Some(ChunkLocation::Loose(key)) => {
-                    needed_loose.insert(key.clone());
-                }
-                None => return Ok(false),
+            if seen_needed.insert(h.clone()) {
+                needed_chunks.push(h.clone());
             }
         }
     }
 
-    // R06: Compare BLAKE3 digests on replica objects and repair/re-upload any corrupt or missing pack/index/chunk.
-    for pack_id in needed_packs {
+    let mut rep_writer = PackWriter::new();
+    for h in &needed_chunks {
         control.check_point().await?;
-        sync_verified_object(primary, replica, &pack_data_key(&pack_id)).await?;
-        sync_verified_object(primary, replica, &pack_index_key(&pack_id)).await?;
+        if replica_store.contains(h)
+            && read_and_verify_chunk(replica, &mut replica_store, master_key, h)
+                .await
+                .is_ok()
+        {
+            continue;
+        }
+        // Must obtain a cryptographically verified copy from primary before writing anything to replica.
+        let _plain = read_and_verify_chunk(primary, primary_store, master_key, h).await?;
+        let raw_blob = primary_store.read_chunk_blob(primary, h).await?;
+        rep_writer
+            .push(h.clone(), raw_blob, replica, master_key, &mut replica_store, 0)
+            .await?;
     }
-
-    for key in needed_loose {
-        control.check_point().await?;
-        sync_verified_object(primary, replica, &key).await?;
-    }
+    rep_writer
+        .finish(replica, master_key, &mut replica_store, 0)
+        .await?;
 
     // R06: Verify that the snapshot is fully readable & cryptographically valid directly from replica
     // BEFORE publishing the replica manifest and confirming `replicated = true`!
     control.check_point().await?;
-    let mut replica_store = ChunkStore::load(replica, master_key).await?;
-    verify_snapshot_readable(replica, &mut replica_store, master_key, snapshot).await?;
+    let mut verify_store = ChunkStore::load(replica, master_key).await?;
+    verify_snapshot_readable(replica, &mut verify_store, master_key, snapshot).await?;
 
     // Publish replica manifest strictly LAST with `replicated = true`; revert if put fails.
     snapshot.replicated = true;
@@ -1528,6 +1598,7 @@ async fn replicate_snapshot_locked(
         snapshot.replicated = false;
         return Err(e);
     }
+    let _ = record_committed_snapshot(replica, &snapshot.id).await;
     Ok(true)
 }
 
@@ -1595,32 +1666,38 @@ pub async fn dry_run_backup(
     }
     validate_target_source_overlap(job)?;
 
-    // Resolve effective chain AND live ChunkStore read-only so missing packs invalidate cache hits (H12, R16).
+    // Resolve effective chain AND live ChunkStore read-only so missing packs invalidate cache hits (H12, R16, N11).
+    // Propagate wrong-password / corrupt-header errors when the target already contains a repository!
     let (prev_snaps, chunk_store): (Vec<SnapshotSummary>, Option<ChunkStore>) =
         match create_backend(&job.target) {
-            Ok(backend) => match open_repo_read_only(
-                backend.as_ref(),
-                job.encryption_enabled,
-                job.passphrase.as_deref(),
-            )
-            .await
-            {
-                Ok(key) => {
-                    let snaps = load_manifest_inventory(backend.as_ref(), key.as_ref())
-                        .await
-                        .map(|inv| {
-                            inv.snapshots
-                                .iter()
-                                .filter(|s| s.job_id == job.id)
-                                .map(SnapshotSummary::from)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let store = ChunkStore::load(backend.as_ref(), key.as_ref()).await.ok();
-                    (snaps, store)
+            Ok(backend) => {
+                let has_header = backend.exists(REPO_HEADER_KEY).await.unwrap_or(false);
+                match open_repo_read_only(
+                    backend.as_ref(),
+                    job.encryption_enabled,
+                    job.passphrase.as_deref(),
+                )
+                .await
+                {
+                    Ok(key) => {
+                        let snaps = load_manifest_inventory(backend.as_ref(), key.as_ref())
+                            .await
+                            .map(|inv| {
+                                inv.snapshots
+                                    .iter()
+                                    .filter(|s| s.job_id == job.id)
+                                    .map(SnapshotSummary::from)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let store = ChunkStore::load(backend.as_ref(), key.as_ref()).await.ok();
+                        (snaps, store)
+                    }
+                    Err(e) if has_header => return Err(e),
+                    Err(e @ HavenError::Crypto(_)) => return Err(e),
+                    Err(_) => (Vec::new(), None),
                 }
-                Err(_) => (Vec::new(), None),
-            },
+            }
             Err(_) => (Vec::new(), None),
         };
     let (effective_mode, _, _) = resolve_backup_chain(job, &prev_snaps);
@@ -1851,6 +1928,47 @@ pub async fn inspect_existing_repo(req: &ImportRepositoryRequest) -> Result<Vec<
     Ok(inv.snapshots)
 }
 
+/// Unified snapshot manifest consistency validation used by verify, restore, import, and prune (N07).
+fn validate_snapshot_manifest(storage_key: &str, snap: &Snapshot) -> std::result::Result<(), String> {
+    let expected_id = storage_key
+        .rsplit('/')
+        .next()
+        .and_then(|f| f.strip_suffix(".snap"))
+        .unwrap_or("");
+    if snap.id.trim().is_empty() {
+        return Err("snapshot id is empty".into());
+    }
+    if expected_id != snap.id {
+        return Err(format!(
+            "manifest key '{storage_key}' does not match internal snapshot id '{}'",
+            snap.id
+        ));
+    }
+    if snap.job_id.trim().is_empty() {
+        return Err(format!("snapshot '{}' has empty job_id", snap.id));
+    }
+    let actual_files = snap.files.iter().filter(|f| !f.is_dir).count() as u64;
+    if actual_files != snap.total_files {
+        return Err(format!(
+            "snapshot '{}' total_files mismatch (header {}, entries {actual_files})",
+            snap.id, snap.total_files
+        ));
+    }
+    let actual_bytes: u64 = snap
+        .files
+        .iter()
+        .filter(|f| !f.is_dir && f.symlink_target.is_none())
+        .map(|f| f.size)
+        .sum();
+    if actual_bytes != snap.total_bytes {
+        return Err(format!(
+            "snapshot '{}' total_bytes mismatch (header {}, entries {actual_bytes})",
+            snap.id, snap.total_bytes
+        ));
+    }
+    Ok(())
+}
+
 /// Load a full snapshot manifest (including file tree) strictly read-only from the storage backend.
 pub async fn load_snapshot(job: &BackupJob, snapshot_id: &str) -> Result<Snapshot> {
     let backend = create_backend(&job.target)?;
@@ -1860,14 +1978,16 @@ pub async fn load_snapshot(job: &BackupJob, snapshot_id: &str) -> Result<Snapsho
         job.passphrase.as_deref(),
     )
     .await?;
-    let blob = backend.get(&snapshot_storage_key(snapshot_id)).await?;
-    let decrypted = if let Some(ref key) = master_key {
-        key.decrypt(&blob)?
+    let key = snapshot_storage_key(snapshot_id);
+    let blob = backend.get(&key).await?;
+    let decrypted = if let Some(ref mk) = master_key {
+        mk.decrypt(&blob)?
     } else {
         blob
     };
     let raw = decompress_chunk(&decrypted)?;
     let snap: Snapshot = serde_json::from_slice(&raw)?;
+    validate_snapshot_manifest(&key, &snap).map_err(HavenError::IntegrityFailed)?;
     Ok(snap)
 }
 
@@ -1883,6 +2003,7 @@ async fn load_manifest_inventory(
     let keys = backend.list("snapshots").await?;
     let mut snapshots = Vec::new();
     let mut corrupt_manifests = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
 
     for key in keys {
         if !key.ends_with(".snap") {
@@ -1913,7 +2034,15 @@ async fn load_manifest_inventory(
             }
         };
         match serde_json::from_slice::<Snapshot>(&raw) {
-            Ok(snap) => snapshots.push(snap),
+            Ok(snap) => {
+                if let Err(reason) = validate_snapshot_manifest(&key, &snap) {
+                    corrupt_manifests.push((key, reason));
+                } else if !seen_ids.insert(snap.id.clone()) {
+                    corrupt_manifests.push((key, format!("duplicate snapshot id '{}'", snap.id)));
+                } else {
+                    snapshots.push(snap);
+                }
+            }
             Err(e) => corrupt_manifests.push((key, format!("parse failed: {e}"))),
         }
     }
@@ -2605,9 +2734,27 @@ pub async fn verify_repository_sample(job: &BackupJob, sample_percent: u8) -> Re
         }
     }
 
+    // K01: Re-check that no exclusive lock was acquired concurrently during verification.
+    ensure_no_exclusive_lock_read_only(backend.as_ref()).await?;
+
+    let owned_snapshots: Vec<&Snapshot> = inv
+        .snapshots
+        .iter()
+        .filter(|s| s.job_id == job.id)
+        .collect();
+    let owned_snapshots_checked = owned_snapshots.len();
+    let partial_snapshots: Vec<String> = owned_snapshots
+        .iter()
+        .filter(|s| !s.partial_errors.is_empty())
+        .map(|s| s.id.clone())
+        .collect();
+    let owned_complete_snapshots = owned_snapshots_checked.saturating_sub(partial_snapshots.len());
+
     let empty_repository = inv.snapshots.is_empty() && corrupt_manifests.is_empty();
-    // R13: An empty target with 0 snapshots is NOT a verified backup (`ok = false`).
+    // R13 & N08: An empty target, a job with 0 owned snapshots, or a job with ONLY partial
+    // snapshots is NOT a complete verified backup (`ok = false`).
     let ok = !empty_repository
+        && owned_complete_snapshots > 0
         && missing.is_empty()
         && corrupted.is_empty()
         && corrupt_manifests.is_empty()
@@ -2616,6 +2763,9 @@ pub async fn verify_repository_sample(job: &BackupJob, sample_percent: u8) -> Re
     Ok(VerifyReport {
         job_id: job.id.clone(),
         snapshots_checked: inv.snapshots.len(),
+        owned_snapshots_checked,
+        owned_complete_snapshots,
+        partial_snapshots,
         chunks_checked: needed_chunks.len(),
         chunks_missing: missing,
         chunks_corrupted: corrupted,
@@ -2761,15 +2911,68 @@ fn validate_and_collect_image_chunks(
     Ok(())
 }
 
+const REPO_INVENTORY_KEY: &str = "repo_inventory.json";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct RepoInventoryLedger {
+    #[serde(default)]
+    known_snapshots: HashSet<String>,
+    #[serde(default)]
+    reclaimable_chunks: HashSet<String>,
+}
+
+async fn load_inventory_ledger(backend: &dyn StorageBackend) -> Result<Option<RepoInventoryLedger>> {
+    if !backend.exists(REPO_INVENTORY_KEY).await? {
+        return Ok(None);
+    }
+    let raw = backend.get(REPO_INVENTORY_KEY).await?;
+    let ledger: RepoInventoryLedger = serde_json::from_slice(&raw).map_err(|e| {
+        HavenError::IntegrityFailed(format!("Corrupt repository inventory ledger: {e}"))
+    })?;
+    Ok(Some(ledger))
+}
+
+async fn save_inventory_ledger(
+    backend: &dyn StorageBackend,
+    ledger: &RepoInventoryLedger,
+) -> Result<()> {
+    let raw = serde_json::to_vec_pretty(ledger)?;
+    backend.put(REPO_INVENTORY_KEY, raw).await
+}
+
+async fn record_committed_snapshot(backend: &dyn StorageBackend, snapshot_id: &str) -> Result<()> {
+    let mut ledger = load_inventory_ledger(backend).await?.unwrap_or_default();
+    ledger.known_snapshots.insert(snapshot_id.to_string());
+    save_inventory_ledger(backend, &ledger).await
+}
+
+async fn record_deleted_snapshot(
+    backend: &dyn StorageBackend,
+    snapshot_id: &str,
+    chunk_hashes: impl IntoIterator<Item = String>,
+) -> Result<()> {
+    let mut ledger = load_inventory_ledger(backend).await?.unwrap_or_default();
+    ledger.known_snapshots.remove(snapshot_id);
+    for h in chunk_hashes {
+        ledger.reclaimable_chunks.insert(h);
+    }
+    save_inventory_ledger(backend, &ledger).await
+}
+
 /// Apply owner-isolated, chain-safe, image-safe GFS retention pruning and verified repack-before-delete
-/// (H02, H04, H05, H09, H10, H13, H17, H33, R01–R04, R09, S01–S02).
+/// (H02, H04, H05, H09, H10, H13, H17, H33, R01–R04, R09, S01–S02, N03–N06, N12, K02).
 pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
+    if job.read_only || job.sources.is_empty() {
+        return Err(HavenError::InvalidConfig(
+            "Imported disaster-recovery repository view is read-only; pruning is blocked".into(),
+        ));
+    }
     let started = Instant::now();
     let backend = create_backend(&job.target)?;
     enforce_repo_not_append_only(backend.as_ref(), job, "pruning").await?;
     let repo_lock = RepoLockGuard::acquire(Arc::clone(&backend), true).await?;
 
-    let res = prune_repository_locked(job, backend.as_ref(), started).await;
+    let res = prune_repository_locked(job, backend.as_ref(), &repo_lock, started).await;
     repo_lock.release().await;
     res
 }
@@ -2777,6 +2980,7 @@ pub async fn prune_repository(job: &BackupJob) -> Result<PruneReport> {
 async fn prune_repository_locked(
     job: &BackupJob,
     backend: &dyn StorageBackend,
+    repo_lock: &RepoLockGuard,
     started: Instant,
 ) -> Result<PruneReport> {
     let master_key = open_repo_read_only(
@@ -2794,6 +2998,25 @@ async fn prune_repository_locked(
         )));
     }
 
+    // N05: Compare visible snapshot listing against the persistent inventory ledger if present.
+    // Any missing previously-committed snapshot manifest aborts prune with zero deletions.
+    let mut ledger_opt = load_inventory_ledger(backend).await?;
+    if let Some(ref ledger) = ledger_opt {
+        let visible_ids: HashSet<&str> = inv.snapshots.iter().map(|s| s.id.as_str()).collect();
+        let missing_known: Vec<&str> = ledger
+            .known_snapshots
+            .iter()
+            .filter(|id| !visible_ids.contains(id.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !missing_known.is_empty() {
+            return Err(HavenError::IntegrityFailed(format!(
+                "Aborting prune (0 deletions): expected snapshot manifest(s) missing from repository listing: {}",
+                missing_known.join(", ")
+            )));
+        }
+    }
+
     let mut chunk_store = ChunkStore::load(backend, master_key.as_ref()).await?;
     if !chunk_store.corrupt_indices.is_empty() {
         return Err(HavenError::IntegrityFailed(format!(
@@ -2801,11 +3024,31 @@ async fn prune_repository_locked(
             chunk_store.corrupt_indices.join(", ")
         )));
     }
+
+    // N12: If orphaned indices exist (backing `.pack` missing), check whether every snapshot in the
+    // repository is already 100% readable via live healed packs. If so, safely quarantine the
+    // superseded `.idx` files instead of permanently blocking maintenance; otherwise abort!
     if !chunk_store.missing_packs.is_empty() {
-        return Err(HavenError::IntegrityFailed(format!(
-            "Aborting prune (0 deletions): missing backing packfile(s) detected: {}",
-            chunk_store.missing_packs.join(", ")
-        )));
+        for s in &inv.snapshots {
+            if let Err(e) = verify_snapshot_readable(backend, &mut chunk_store, master_key.as_ref(), s).await {
+                return Err(HavenError::IntegrityFailed(format!(
+                    "Aborting prune (0 deletions): missing backing packfile(s) detected ({}) and snapshot '{}' is not fully readable: {e}",
+                    chunk_store.missing_packs.join(", "),
+                    s.id
+                )));
+            }
+        }
+        repo_lock.check_lease()?;
+        for orphan in &chunk_store.orphaned_indices {
+            let idx_key = pack_index_key(&orphan.pack_id);
+            let quarantine_key = format!("quarantine/index/{}.idx", orphan.pack_id);
+            if let Ok(raw) = backend.get(&idx_key).await {
+                backend.put(&quarantine_key, raw).await?;
+                backend.delete(&idx_key).await?;
+            }
+        }
+        chunk_store.missing_packs.clear();
+        chunk_store.orphaned_indices.clear();
     }
 
     let all_chunk_keys = backend.list("chunks").await?;
@@ -2847,30 +3090,55 @@ async fn prune_repository_locked(
         }
     }
 
-    // R01 & R04: Evaluate retention on COMPLETE, VERIFIED-READABLE snapshots first so a damaged
-    // or partial newer snapshot can NEVER displace the last intact complete snapshot!
+    // R01, R04, N03, N04:
+    // - Transient I/O or storage read errors (e.g. temporarily locked packfile) MUST abort prune with 0 deletions (N03).
+    // - Retention policy is evaluated on COMPLETE, VERIFIED-READABLE snapshots so partial/damaged snapshots
+    //   never displace the last complete snapshot (R01, R04).
+    // - Partial snapshots and damaged snapshots with recoverable files are NEVER silently deleted by retention (N04).
     let mut complete_healthy: Vec<&Snapshot> = Vec::new();
+    let mut protected_non_complete: HashSet<String> = HashSet::new();
     for s in &owned {
-        if !s.partial_errors.is_empty() {
-            continue;
-        }
-        if verify_snapshot_readable(backend, &mut chunk_store, master_key.as_ref(), s)
-            .await
-            .is_ok()
-        {
-            complete_healthy.push(*s);
+        match verify_snapshot_readable(backend, &mut chunk_store, master_key.as_ref(), s).await {
+            Ok(()) => {
+                if s.partial_errors.is_empty() {
+                    complete_healthy.push(*s);
+                } else {
+                    protected_non_complete.insert(s.id.clone());
+                }
+            }
+            Err(HavenError::Io(e)) => {
+                return Err(HavenError::IntegrityFailed(format!(
+                    "Aborting prune (0 deletions): transient I/O error reading snapshot '{}': {e}",
+                    s.id
+                )));
+            }
+            Err(HavenError::Storage(e)) => {
+                return Err(HavenError::IntegrityFailed(format!(
+                    "Aborting prune (0 deletions): storage read error verifying snapshot '{}': {e}",
+                    s.id
+                )));
+            }
+            Err(_) => {
+                // Damaged snapshot: preserve its manifest and any still-intact chunks for individual file rescue (N04).
+                protected_non_complete.insert(s.id.clone());
+            }
         }
     }
 
-    let mut keep_owned_ids = if !complete_healthy.is_empty() {
-        select_retained_snapshots_refs(&complete_healthy, &job.retention)
-    } else {
-        // No complete healthy snapshot exists at all — refuse to delete anything!
-        owned.iter().map(|s| s.id.clone()).collect()
-    };
+    if !owned.is_empty() && complete_healthy.is_empty() {
+        return Err(HavenError::IntegrityFailed(
+            "Aborting prune (0 deletions): no complete, readable snapshot exists for this job"
+                .into(),
+        ));
+    }
 
-    // Double-check every retained owned snapshot is actually readable before deleting anything (R01).
-    for s in &owned {
+    let mut keep_owned_ids = select_retained_snapshots_refs(&complete_healthy, &job.retention);
+    for id in &protected_non_complete {
+        keep_owned_ids.insert(id.clone());
+    }
+
+    // Double-check every retained complete healthy snapshot is still readable before deleting anything (R01).
+    for s in &complete_healthy {
         if keep_owned_ids.contains(&s.id) {
             verify_snapshot_readable(backend, &mut chunk_store, master_key.as_ref(), s)
                 .await
@@ -2905,6 +3173,13 @@ async fn prune_repository_locked(
     }
 
     let mut snaps_to_delete: Vec<String> = Vec::new();
+    // N05: Only chunks explicitly dereferenced by snapshots being deleted in this prune (or
+    // tombstoned by a prior explicit `delete_snapshot`) are eligible for reclamation. Unexplained
+    // packs or legacy loose chunks (e.g. from temporarily offline manifests/images) are NEVER deleted!
+    let mut reclaimable_chunks: HashSet<String> = ledger_opt
+        .as_ref()
+        .map(|l| l.reclaimable_chunks.clone())
+        .unwrap_or_default();
     for snap in &owned {
         if keep_owned_ids.contains(&snap.id) {
             for f in &snap.files {
@@ -2914,25 +3189,32 @@ async fn prune_repository_locked(
             }
         } else {
             snaps_to_delete.push(snap.id.clone());
+            for f in &snap.files {
+                for h in &f.chunks {
+                    reclaimable_chunks.insert(h.clone());
+                }
+            }
         }
     }
+    reclaimable_chunks.retain(|h| !referenced_chunks.contains(h));
 
     // S02 Phase 1: Plan & execute ALL packfile repacks BEFORE deleting ANY manifest, chunk, or old pack!
     let pack_indices: Vec<_> = chunk_store.packs.values().cloned().collect();
     let mut repacker = PackWriter::new();
+    let mut expected_repacked_hashes: HashSet<String> = HashSet::new();
     let mut dead_packs_to_delete: Vec<(String, usize, u64)> = Vec::new();
     let mut repacked_old_packs: Vec<(String, usize, u64)> = Vec::new();
 
     for index in pack_indices {
         let total = index.entries.len();
         if total == 0 {
-            dead_packs_to_delete.push((index.pack_id, 0, 0));
             continue;
         }
+        // Only treat an entry as dead if it is NOT referenced AND was explicitly dereferenced (N05).
         let live_entries: Vec<_> = index
             .entries
             .iter()
-            .filter(|e| referenced_chunks.contains(&e.hash))
+            .filter(|e| referenced_chunks.contains(&e.hash) || !reclaimable_chunks.contains(&e.hash))
             .cloned()
             .collect();
         let dead_count = total - live_entries.len();
@@ -2987,6 +3269,7 @@ async fn prune_repository_locked(
             }
 
             for (hash, blob) in verified_blobs {
+                expected_repacked_hashes.insert(hash.clone());
                 repacker
                     .push(
                         hash,
@@ -3010,7 +3293,9 @@ async fn prune_repository_locked(
         .finish(backend, master_key.as_ref(), &mut chunk_store, 0)
         .await?;
 
-    // S02 Phase 2: Read-back & cryptographically verify EVERY newly repacked `.pack` and `.idx` from storage!
+    // S02 & K02 Phase 2: Read-back & cryptographically verify EVERY newly repacked `.pack` and `.idx`,
+    // AND assert completeness against `expected_repacked_hashes` and `pack_id` before any deletion!
+    let mut verified_repacked_hashes: HashSet<String> = HashSet::new();
     for new_pid in &repacker.touched_packs {
         let idx_raw = backend.get(&pack_index_key(new_pid)).await.map_err(|e| {
             HavenError::IntegrityFailed(format!(
@@ -3023,6 +3308,12 @@ async fn prune_repository_locked(
         };
         let idx_json = decompress_chunk(&idx_dec)?;
         let new_index: crate::pack::PackIndex = serde_json::from_slice(&idx_json)?;
+        if new_index.pack_id != *new_pid {
+            return Err(HavenError::IntegrityFailed(format!(
+                "Aborting prune (0 deletions): repacked index pack_id '{}' does not match key '{new_pid}'",
+                new_index.pack_id
+            )));
+        }
         let pack_raw = backend.get(&pack_data_key(new_pid)).await.map_err(|e| {
             HavenError::IntegrityFailed(format!(
                 "Aborting prune (0 deletions): cannot read back new pack '{new_pid}': {e}"
@@ -3050,19 +3341,39 @@ async fn prune_repository_locked(
                     entry.hash
                 )));
             }
+            verified_repacked_hashes.insert(entry.hash.clone());
         }
     }
+    if !expected_repacked_hashes.is_subset(&verified_repacked_hashes) {
+        return Err(HavenError::IntegrityFailed(format!(
+            "Aborting prune (0 deletions): repacked indices are missing {} expected chunk(s)",
+            expected_repacked_hashes.difference(&verified_repacked_hashes).count()
+        )));
+    }
+
+    // K01: Verify we still hold a healthy lock lease right before starting deletions.
+    repo_lock.check_lease()?;
 
     // R02 Phase 3: Delete expired manifests FIRST; if ANY manifest deletion fails, STOP immediately
     // before deleting ANY chunk or pack so surviving manifests NEVER lose their backing data!
     let mut deletion_errors = Vec::new();
     let mut removed_snaps = 0usize;
+    let mut deleted_snap_ids: Vec<String> = Vec::new();
     for sid in &snaps_to_delete {
         match backend.delete(&snapshot_storage_key(sid)).await {
-            Ok(()) => removed_snaps += 1,
+            Ok(()) => {
+                removed_snaps += 1;
+                deleted_snap_ids.push(sid.clone());
+            }
             Err(e) => {
                 deletion_errors.push(format!("snapshot {sid}: {e}"));
-                // Re-inventory remaining manifests under the exclusive lock and abort data deletion!
+                // Update ledger for any manifests already deleted before aborting data deletion.
+                if let Some(ref mut ledger) = ledger_opt {
+                    for d in &deleted_snap_ids {
+                        ledger.known_snapshots.remove(d);
+                    }
+                    let _ = save_inventory_ledger(backend, ledger).await;
+                }
                 let _ = load_manifest_inventory(backend, master_key.as_ref()).await;
                 return Err(HavenError::Storage(format!(
                     "Prune stopped before deleting data blocks because snapshot manifest deletion failed: {}",
@@ -3072,14 +3383,14 @@ async fn prune_repository_locked(
         }
     }
 
-    // Phase 4: All targeted manifests are confirmed gone — now delete unreferenced loose chunks and old packs,
-    // counting `chunks_removed` and `bytes_reclaimed` ONLY after confirmed successful deletion (R02).
+    // Phase 4: All targeted manifests are confirmed gone — now delete explicitly reclaimable loose chunks
+    // and old packs, counting `chunks_removed` and `bytes_reclaimed` ONLY after confirmed successful deletion (R02, N05).
     let mut chunks_removed = 0usize;
     let mut bytes_reclaimed = 0u64;
 
     for key in all_chunk_keys {
         if let Some(hash) = key.rsplit('/').next() {
-            if !referenced_chunks.contains(hash) {
+            if !referenced_chunks.contains(hash) && reclaimable_chunks.contains(hash) {
                 let sz = backend
                     .get(&key)
                     .await
@@ -3118,6 +3429,16 @@ async fn prune_repository_locked(
         }
     }
 
+    if let Some(ref mut ledger) = ledger_opt {
+        for d in &deleted_snap_ids {
+            ledger.known_snapshots.remove(d);
+        }
+        if deletion_errors.is_empty() {
+            ledger.reclaimable_chunks.clear();
+        }
+        let _ = save_inventory_ledger(backend, ledger).await;
+    }
+
     Ok(PruneReport {
         job_id: job.id.clone(),
         snapshots_removed: removed_snaps,
@@ -3130,9 +3451,9 @@ async fn prune_repository_locked(
 }
 
 /// Delete a single snapshot from the backend repository after verifying repository policy,
-/// read-only import status, and snapshot ownership (`snap.job_id == job.id`) (R11, H33).
+/// read-only import status, and snapshot ownership (`snap.job_id == job.id`) (R11, H33, N06).
 pub async fn delete_snapshot(job: &BackupJob, snapshot_id: &str) -> Result<()> {
-    if job.sources.is_empty() {
+    if job.read_only || job.sources.is_empty() {
         return Err(HavenError::InvalidConfig(
             "Imported disaster-recovery repository view is read-only; snapshot deletion is blocked"
                 .into(),
@@ -3164,7 +3485,14 @@ pub async fn delete_snapshot(job: &BackupJob, snapshot_id: &str) -> Result<()> {
                 snap.job_id, job.id
             )));
         }
-        backend.delete(&key).await
+        let chunks: Vec<String> = snap
+            .files
+            .iter()
+            .flat_map(|f| f.chunks.iter().cloned())
+            .collect();
+        backend.delete(&key).await?;
+        let _ = record_deleted_snapshot(backend.as_ref(), snapshot_id, chunks).await;
+        Ok(())
     }
     .await;
 

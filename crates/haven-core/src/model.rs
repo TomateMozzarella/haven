@@ -389,6 +389,9 @@ pub struct BackupJob {
     /// Immutable Append-Only mode: refuses snapshot deletion and pruning for this job.
     #[serde(default)]
     pub append_only: bool,
+    /// Explicitly marks an imported disaster-recovery view as read-only (blocks backup/prune/delete) (N06).
+    #[serde(default)]
+    pub read_only: bool,
     #[serde(default)]
     pub performance: PerformanceConfig,
     #[serde(default)]
@@ -434,6 +437,7 @@ impl BackupJob {
             anomaly_detection_enabled: true,
             anomaly_change_threshold_pct: 50,
             append_only: false,
+            read_only: false,
             performance: PerformanceConfig::default(),
             hooks: HookConfig::default(),
             created_at: now,
@@ -701,6 +705,12 @@ pub struct DryRunRestoreReport {
 pub struct VerifyReport {
     pub job_id: String,
     pub snapshots_checked: usize,
+    #[serde(default)]
+    pub owned_snapshots_checked: usize,
+    #[serde(default)]
+    pub owned_complete_snapshots: usize,
+    #[serde(default)]
+    pub partial_snapshots: Vec<String>,
     pub chunks_checked: usize,
     pub chunks_missing: Vec<String>,
     pub chunks_corrupted: Vec<String>,

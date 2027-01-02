@@ -101,10 +101,18 @@ Resolves all **40 findings (H01–H40, including 17 P0 items)** from the Haven 0
 
 ---
 
-## v0.8.0 — Second Audit Remediation *(Current Release)*
+## v0.8.0 — Second Audit Remediation *(Released)*
 - Addresses the 16 reproduced (R01–R16) and 14 static (S01–S14) findings of the v0.7.0 review; see [CHANGELOG.md](CHANGELOG.md) for per-finding status
 - Prune/delete/replication/full-backup data-safety fixes, atomic repository locking, stronger change detection (ctime, optional strict content verify)
 - Still open: signed update metadata (S08), live testing on cloud backends, physical disks, WinPE and GUI
+
+---
+
+## v0.8.1 — Third Audit Remediation & Disks UI Polish *(Current Release)*
+- Resolves all 12 reproduced finding groups (`N01`–`N12`, including all 6 P0 data-safety items) plus static hardening (`K01`–`K03`, `K05`–`K08`); includes `audit08.rs` and `schedule08.rs` unmodified
+- Non-destructive replica writes, universal chunk verification before reuse, persistent inventory ledger & reclaimable-only GC, transient read-error abort, partial/damaged snapshot preservation, read-only import enforcement, unified manifest validation, and job-scoped verify reporting
+- UI alignment and full-width layout fixes across **Disks & Rescue** (`Disk Imaging`, `Restore Image`, `Disk Cloning`, `Rescue Media`)
+- Still open: `K04` signed update metadata & Windows Named Pipe DACL (planned for v1.0.0), plus live tests against cloud backends, physical disks, VSS, WinPE, and interactive GUI
 
 ---
 
